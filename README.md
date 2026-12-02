@@ -139,6 +139,15 @@ poetry run vision-spectra spectral run-study --set optimizer --num-seeds 5 --wor
 poetry run vision-spectra spectral run-study --set updatenorm --seeds 42 --workers 2 --device mps     # per-step ‖ΔW‖ vs ‖∇L‖ record (Oct-2026)
 poetry run vision-spectra spectral run-study --set followup --cells w192_synlong,w192_pathshort --seeds 42,142
 
+# Journal-review controls (Nov-2026), all at ≈70k steps with seeds 42/142/242: both optimizers at half
+# and twice the learning rate, AdamW with the rate held constant after warm-up, and BloodMNIST and
+# DermaMNIST trained for the PathMNIST step budget. 36 runs, 65-80 minutes each on an Apple M5.
+poetry run vision-spectra spectral run-study --set revision --workers 2 --device mps
+
+# Downstream adaptation of the saved final checkpoints: linear probe (rank 0), LoRA and full fine-tuning.
+poetry run vision-spectra lora run --bases w192_syn,w192_pathshort,w192_synlong,w192_path \
+    --datasets bloodmnist,dermamnist --ranks 0,1,2,4,8,16 --epochs 10 --seeds 42,142,242 --device mps
+
 # Or just the original six scenarios:
 poetry run python -m vision_spectra.experiments.run_spectral_analysis run-all \
     --num-seeds 3 \

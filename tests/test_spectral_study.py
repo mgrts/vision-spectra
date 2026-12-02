@@ -475,6 +475,58 @@ class TestFollowupStudy:
         assert not refs["w192_synlong"].log_update_norm  # the diagnostic is off by default
         assert len(build_study_set("updatenorm")) == 2
 
+    def test_revision_set(self) -> None:
+        from dataclasses import asdict, replace
+
+        from vision_spectra.experiments.run_spectral_analysis import (
+            REVISION_SEEDS,
+            _resolve_seeds,
+            build_followup_configs,
+            build_optimizer_configs,
+            build_revision_configs,
+            build_study_set,
+            expected_total_steps,
+        )
+
+        cells = {c.name: c for c in build_revision_configs()}
+        refs = {c.name: c for c in build_followup_configs()}
+        refs.update({c.name: c for c in build_optimizer_configs()})
+        assert len(cells) == 12 == len(build_study_set("revision"))
+        assert all(c.seeds == REVISION_SEEDS and c.save_checkpoint for c in cells.values())
+        assert _resolve_seeds(list(cells.values()), "", None) == [42, 142, 242]
+        expect = {
+            "w192_synlong_lrhalf": ("w192_synlong", {"learning_rate": 5e-5}),
+            "w192_synlong_lrdouble": ("w192_synlong", {"learning_rate": 2e-4}),
+            "w192_path_lrhalf": ("w192_path", {"learning_rate": 5e-5}),
+            "w192_path_lrdouble": ("w192_path", {"learning_rate": 2e-4}),
+            "w192_synlong_sgd_lrhalf": ("w192_synlong_sgd", {"learning_rate": 0.025}),
+            "w192_synlong_sgd_lrdouble": ("w192_synlong_sgd", {"learning_rate": 0.1}),
+            "w192_path_sgd_lrhalf": ("w192_path_sgd", {"learning_rate": 0.025}),
+            "w192_path_sgd_lrdouble": ("w192_path_sgd", {"learning_rate": 0.1}),
+            "w192_synlong_const": ("w192_synlong", {"scheduler": "none"}),
+            "w192_path_const": ("w192_path", {"scheduler": "none"}),
+        }
+        for name, (ref, diff) in expect.items():
+            c, r = cells[name], refs[ref]
+            assert expected_total_steps(c) == expected_total_steps(r)  # same number of updates
+            assert c.log_update_norm and c.log_epochs == r.log_epochs
+            changed = {k for k, v in asdict(c).items() if v != asdict(r)[k]}
+            assert changed == {"scenario", "description", "seeds", "log_update_norm", *diff}
+            for key, value in diff.items():
+                assert getattr(c, key) == value
+        # the two extra datasets run the PathMNIST step budget with the same warm-up length
+        path_steps = expected_total_steps(refs["w192_path"])
+        for name, dataset in (("w192_bloodlong", "bloodmnist"), ("w192_dermalong", "dermamnist")):
+            c = cells[name]
+            spe = expected_total_steps(c) // c.epochs
+            assert c.dataset_name == dataset and c.batch_size == 64 and c.learning_rate == 1e-4
+            assert abs(expected_total_steps(c) - path_steps) < 10
+            assert abs(c.warmup_epochs * spe - 5 * 1406) < spe
+            assert max(c.log_epochs) < c.epochs and len(c.log_epochs) == 12
+            assert c.optimizer == "adamw" and c.scheduler == "cosine"
+        with pytest.raises(ValueError):
+            replace(cells["w192_path_const"], scheduler="step")
+
     def test_run_study_seed_resolution(self) -> None:
         """``run-study`` honours a set's own seed list only when every cell pins the same
         non-empty one; sweep / follow-up cells carry an empty list and keep the ten-seed

@@ -23,6 +23,7 @@ from vision_spectra.analysis.publication_figures import app as figures_app
 from vision_spectra.experiments.run_classification_experiments import (
     app as experiments_app,
 )
+from vision_spectra.experiments.run_lora_adaptation import app as lora_app
 from vision_spectra.experiments.run_spectral_analysis import app as spectral_app
 from vision_spectra.experiments.run_synthetic_experiments import app as synthetic_app
 
@@ -43,6 +44,8 @@ app.add_typer(figures_app, name="figures")
 # through the installed CLI too (previously runnable only via `python -m ...`).
 app.add_typer(spectral_app, name="spectral")
 app.add_typer(synthetic_app, name="synthetic")
+# Downstream check of the spectral study: low-rank adaptation of its final checkpoints.
+app.add_typer(lora_app, name="lora")
 
 
 # =============================================================================

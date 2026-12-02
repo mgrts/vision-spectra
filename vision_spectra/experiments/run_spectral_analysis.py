@@ -161,11 +161,16 @@ class ScenarioConfig:
     momentum: float = 0.9  # SGD momentum; ignored by AdamW
     log_update_norm: bool = False  # per-step ‖∇L‖ (pre-clip) and ‖ΔW‖ over all parameters
     update_log_every: int = 20  # log the update-norm metrics every N optimizer steps
+    scheduler: str = "cosine"  # "cosine" (the study recipe) or "none" (constant LR after warm-up)
 
     def __post_init__(self) -> None:
         if self.optimizer not in ("adamw", "sgd"):
             raise ValueError(
                 f"ScenarioConfig.optimizer must be 'adamw' or 'sgd', got {self.optimizer!r}"
+            )
+        if self.scheduler not in ("cosine", "none"):
+            raise ValueError(
+                f"ScenarioConfig.scheduler must be 'cosine' or 'none', got {self.scheduler!r}"
             )
 
     @property
@@ -375,7 +380,7 @@ def build_study_configs(tier: int = 1) -> list[ScenarioConfig]:
 # MedMNIST v2 official train-split sizes (used only to document step matching).
 MEDMNIST_TRAIN_SIZE = {"pathmnist": 89_996, "bloodmnist": 11_959, "dermamnist": 7_007}
 
-STUDY_SETS = ("tiers", "followup", "followup-wide", "optimizer", "updatenorm")
+STUDY_SETS = ("tiers", "followup", "followup-wide", "optimizer", "updatenorm", "revision")
 
 
 def _variant(base: ScenarioConfig, tag: str, description: str, **overrides: Any) -> ScenarioConfig:
@@ -577,6 +582,92 @@ def build_updatenorm_configs() -> list[ScenarioConfig]:
     ]
 
 
+REVISION_SEEDS = [42, 142, 242]
+
+
+def build_revision_configs() -> list[ScenarioConfig]:
+    """Controls for the journal review (Nov 2026), all at width 192, depth 6 and ≈70k steps.
+
+    1. Learning-rate sensitivity under AdamW: ``w192_{synlong,path}_lrhalf`` (5e-5) and
+       ``_lrdouble`` (2e-4). Same step count and schedule shape as the reference cells, so the
+       cumulative learning rate is halved and doubled while the number of updates is fixed:
+       the control that separates the step count from the cumulative learning rate.
+    2. Learning-rate sensitivity under SGD: ``w192_{synlong,path}_sgd_lrhalf`` (0.025) and
+       ``_sgd_lrdouble`` (0.1), otherwise identical to the ``--set optimizer`` cells.
+    3. Schedule shape: ``w192_{synlong,path}_const`` hold the AdamW learning rate at 1e-4
+       after the same warm-up (no cosine decay), so the endpoint is not taken at a learning
+       rate near zero.
+    4. Further datasets at the matched step count: ``w192_bloodlong`` (378 epochs) and
+       ``w192_dermalong`` (645 epochs) train BloodMNIST and DermaMNIST for the PathMNIST
+       budget at batch 64, with warm-up, validation and snapshots at the step counts of the
+       50-epoch cells.
+
+    The learning-rate and schedule cells log the per-step update norm (as ``--set
+    updatenorm``) so the applied update can be compared across learning rates. Every cell
+    pins the first three study seeds and saves its final checkpoint.
+    """
+    fu = {c.name: c for c in build_followup_configs()}
+    opt = {c.name: c for c in build_optimizer_configs()}
+    cells: list[ScenarioConfig] = []
+    for ref in ("w192_synlong", "w192_path"):
+        for suffix, lr in (("lrhalf", 5e-5), ("lrdouble", 2e-4)):
+            cells.append(
+                _variant(
+                    fu[ref],
+                    f"{ref}_{suffix}",
+                    f"{fu[ref].description}; AdamW lr {lr:g}",
+                    learning_rate=lr,
+                    log_update_norm=True,
+                )
+            )
+        for suffix, lr in (("lrhalf", 0.025), ("lrdouble", 0.1)):
+            sgd = opt[f"{ref}_sgd"]
+            cells.append(
+                _variant(
+                    sgd,
+                    f"{ref}_sgd_{suffix}",
+                    f"{fu[ref].description}; SGD(momentum 0.9) lr {lr:g}, weight decay 0",
+                    learning_rate=lr,
+                    log_update_norm=True,
+                )
+            )
+        cells.append(
+            _variant(
+                fu[ref],
+                f"{ref}_const",
+                f"{fu[ref].description}; AdamW lr 1e-4 held constant after warm-up",
+                scheduler="none",
+                log_update_norm=True,
+            )
+        )
+    path_steps_per_epoch = MEDMNIST_TRAIN_SIZE["pathmnist"] // 64
+    for suffix, name, num_classes, epochs in (
+        ("blood", "bloodmnist", 8, 378),
+        ("derma", "dermamnist", 7, 645),
+    ):
+        steps_per_epoch = MEDMNIST_TRAIN_SIZE[name] // 64
+        cells.append(
+            _variant(
+                _cell("w192", 192, 6, (suffix, name, num_classes, True)),
+                f"w192_{suffix}long",
+                f"w192 on {name} × {epochs} ep @ bs 64 (≈70k steps: step-matched to w192_path)",
+                epochs=epochs,
+                log_epochs=_scale_log_epochs(
+                    _LOG_EPOCHS_COMPLEX,
+                    from_steps_per_epoch=path_steps_per_epoch,
+                    to_steps_per_epoch=steps_per_epoch,
+                ),
+                val_every=round(path_steps_per_epoch / steps_per_epoch),
+                warmup_epochs=round(5 * path_steps_per_epoch / steps_per_epoch),
+            )
+        )
+    for c in cells:
+        c.seeds = list(REVISION_SEEDS)
+        c.save_checkpoint = True
+        c.log_histograms = False
+    return cells
+
+
 def _resolve_seeds(
     configs: list[ScenarioConfig], seeds_csv: str, num_seeds: int | None
 ) -> list[int]:
@@ -606,6 +697,8 @@ def build_study_set(study_set: str, tier: int = 1) -> list[ScenarioConfig]:
         return build_optimizer_configs()
     if study_set == "updatenorm":
         return build_updatenorm_configs()
+    if study_set == "revision":
+        return build_revision_configs()
     raise ValueError(f"unknown study set {study_set!r}; choose from {STUDY_SETS}")
 
 
@@ -1050,6 +1143,7 @@ def run_scenario_experiment(
                     "momentum": config.momentum,
                     "log_update_norm": config.log_update_norm,
                     "update_log_every": config.update_log_every,
+                    "scheduler": config.scheduler,
                 }
             )
 
@@ -1115,7 +1209,7 @@ def run_scenario_experiment(
                 learning_rate=config.learning_rate,
                 weight_decay=config.weight_decay,
                 momentum=config.momentum,
-                scheduler=SchedulerName.COSINE,
+                scheduler=SchedulerName(config.scheduler),
                 warmup_epochs=config.warmup_epochs,
             )
             optimizer = build_optimizer(model, opt_config)

@@ -20,7 +20,8 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
 - `vision_spectra/cli.py` — Typer entry point (`vision-spectra`). Commands: `train-cls`,
   `pretrain-mim`, `finetune`, `train-mtl`, `eval`, `download-data`, `info`, plus sub-apps
   `experiments` (loss comparison), `figures` (publication figures), `spectral` (6-scenario
-  study + `run-study` capacity×complexity sweep), `synthetic`.
+  study + `run-study` capacity×complexity sweep), `synthetic`, `lora` (downstream adaptation of
+  the study checkpoints).
 - `vision_spectra/settings.py` — Pydantic config (single source of truth). `_StrictModel`
   base gives every config `extra="forbid"` + `validate_assignment`. Canonical `set_seed`
   and `resolve_device` live here (re-exported by `utils`).
@@ -49,8 +50,19 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
   `build_updatenorm_configs` (Oct-2026 update-norm diagnostic `w192_synlong_upd` / `w192_synlong_sgd_upd`:
   one seed, `ScenarioConfig.log_update_norm` logs `update/{grad_norm,step_norm,cum_step_norm,lr}` every
   `update_log_every` optimizer steps against the global step; `--set updatenorm`),
+  `build_revision_configs` (Nov-2026 journal-review controls, `--set revision`, all at ≈70k steps with the
+  pinned seeds 42/142/242: `w192_{synlong,path}_{lrhalf,lrdouble}` = AdamW at 5e-5 / 2e-4,
+  `w192_{synlong,path}_sgd_{lrhalf,lrdouble}` = SGD at 0.025 / 0.1, `w192_{synlong,path}_const` = AdamW with
+  the rate held constant after warm-up via `ScenarioConfig.scheduler` ("cosine" | "none", logged as a run
+  param), and `w192_bloodlong` / `w192_dermalong` = BloodMNIST × 378 and DermaMNIST × 645 epochs),
   `create_model_for_scenario`, `run_scenario_experiment`, `record_gradient_alignment`,
   `run_truncation_analysis`, `_run_study_parallel` (`--workers N` spawned lanes)),
+  `run_lora_adaptation.py` (the `lora run` sub-app: adapts the saved `model/final.pt` checkpoints of study
+  cells to a downstream MedMNIST task with a linear probe, LoRA of rank r on `attn.qkv` (fused), `attn.proj`,
+  `mlp.fc1`, `mlp.fc2` of every block, or full fine-tuning; `LoRALinear`, `prepare_for_adaptation`,
+  `update_statistics` = stable rank, relative norm and head-block energy enrichment of ΔW in the singular basis
+  of the frozen matrix; logs `lora_{base}_{dataset}` MLflow experiments and appends to a resumable CSV; it has
+  its OWN per-step warm-up + cosine AdamW loop, not `BaseTrainer`, and reports final-model val and test accuracy),
   `run_classification_experiments.py` (loss comparison), `run_synthetic_experiments.py`.
 - `vision_spectra/analysis/publication_figures.py` — reads MLflow → A-F figures/tables/stats;
   `study_figures.py` — reads the `spectral_*` sweep cells → width-sweep / alignment /
@@ -58,7 +70,7 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
 - `vision_spectra/utils/` — `reproducibility.py` (re-exports canonical seed/device +
   `count_parameters`), `checkpointing.py`, `logging.py`, `visualization.py`.
 - `tests/` — `test_data.py`, `test_losses.py`, `test_metrics.py`, `test_training.py`,
-  `test_spectral_study.py`, `test_version.py` (plain pytest, **115 tests**; get the live count with
+  `test_spectral_study.py`, `test_lora_adaptation.py`, `test_version.py` (plain pytest, **128 tests**; get the live count with
   `poetry run pytest --collect-only -q`).
 
 ## How to run
@@ -72,6 +84,8 @@ vision-spectra spectral run-all --num-seeds 10        # the 6-scenario study (�
 vision-spectra spectral run-study --set followup --num-seeds 10 --workers 4 --device cuda  # Sept-2026 controls
 vision-spectra spectral run-study --set optimizer --num-seeds 5 --workers 2 --device cuda   # Oct-2026 SGD cells
 vision-spectra spectral run-study --set updatenorm --workers 2 --device mps            # ‖ΔW‖ vs ‖∇L‖ per step; the set pins seed 42 (run-study takes a set's own seed list only when every cell agrees; otherwise 10 seeds, or pass --seeds)
+vision-spectra spectral run-study --set revision --workers 2 --device mps              # Nov-2026 review controls (36 runs, 65-80 min each on an M5)
+vision-spectra lora run --bases w192_synlong,w192_path --datasets bloodmnist --ranks 0,1,4,16 --epochs 10 --device mps  # downstream adaptation of saved checkpoints
 vision-spectra figures all                            # MLflow -> figures/tables/stats
 vision-spectra experiments run --losses cross_entropy focal   # loss comparison
 ```
@@ -107,6 +121,8 @@ No Makefile. Tooling is invoked directly:
    (`perform_statistical_tests`) are Holm-Bonferroni corrected and **descriptive at n=3**.
 4. **Training contract (`BaseTrainer`).** Every `torch.load` passes `weights_only=False`
    (checkpoints embed the Pydantic config = Path/enum objects; torch ≥ 2.6 default fails).
+   The one exception is the spectral runner's `model/final.pt`, a plain payload (state_dict +
+   rebuild fields) that `run_lora_adaptation` loads with `weights_only=True`.
    AMP runs only when `self.use_amp` (CUDA) via `torch.amp` (scaler is `None` otherwise).
    Warmup is 0-based (callers pass `current_epoch - 1`), scales each param group off its own
    base LR, and hands off to the scheduler at `epoch >= warmup_epochs`; the optimizer /
