@@ -44,12 +44,25 @@ def bootstrap_ci(
     is the same (the interval is then a point and the BCa acceleration is undefined). The
     resampling uses a fixed seed so the reported numbers are reproducible.
     """
+    low, high, _ = bootstrap_ci_with_method(x, n_boot, seed, confidence_level)
+    return low, high
+
+
+def bootstrap_ci_with_method(
+    x, n_boot: int = N_BOOT, seed: int = BOOT_SEED, confidence_level: float = 0.95
+) -> tuple[float, float, str]:
+    """``bootstrap_ci`` plus the kind of interval returned.
+
+    The kind is ``"BCa"``, ``"percentile"`` (BCa was undefined for the sample), ``"point"``
+    (all values equal) or ``"none"`` (fewer than two values).
+    """
     x = _clean(x)
     if x.size < 2:
-        return np.nan, np.nan
+        return np.nan, np.nan, "none"
     if np.ptp(x) == 0:
         m = float(x.mean())
-        return m, m
+        return m, m, "point"
+    method = "BCa"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = _bootstrap(
@@ -64,6 +77,7 @@ def bootstrap_ci(
         )
         low, high = float(res.confidence_interval.low), float(res.confidence_interval.high)
         if not (np.isfinite(low) and np.isfinite(high)):  # BCa undefined: percentile
+            method = "percentile"
             res = _bootstrap(
                 (x,),
                 np.mean,
@@ -75,7 +89,7 @@ def bootstrap_ci(
                 rng=np.random.default_rng(seed),
             )
             low, high = float(res.confidence_interval.low), float(res.confidence_interval.high)
-    return low, high
+    return low, high, method
 
 
 def _signed_sums(d: np.ndarray) -> np.ndarray:
@@ -95,7 +109,7 @@ def _signflip_exact_split(d: np.ndarray) -> float:
     extreme as the observed sum.
     """
     n = d.size
-    threshold = abs(d.sum()) * (1 - _REL_TOL)
+    threshold = abs(d.sum()) - _REL_TOL * np.abs(d).sum()
     first = _signed_sums(d[: n // 2])
     second = np.sort(_signed_sums(d[n // 2 :]))
     upper = np.searchsorted(second, threshold - first, side="left")
@@ -118,6 +132,11 @@ def signflip_p(
     ``max_enum_n`` (the original code path), a meet-in-the-middle count above it. Monte Carlo
     with a fixed seed beyond ``max_exact_n``. ``nan`` for fewer than two differences or when
     they are all zero. The smallest attainable value is ``2 / 2**n``.
+
+    One difference from the original: a pattern counts as at least as extreme as the observed
+    one within ``1e-9 * sum(|d|)``, not within ``1e-9`` of the observed sum. The two agree
+    unless the observed sum is zero or of the size of rounding error, where the relative
+    form loses patterns that tie with the observed one (the true p-value is then 1).
     """
     d = _clean(diff)
     n = d.size
@@ -125,16 +144,18 @@ def signflip_p(
         return np.nan
     if max_enum_n < n <= max_exact_n:
         return _signflip_exact_split(d)
-    observed = abs(d.mean())
+    threshold = abs(d.sum()) - _REL_TOL * np.abs(d).sum()
     if n <= max_enum_n:
         patterns = np.arange(2**n, dtype=np.int64)[:, None] >> np.arange(n, dtype=np.int64)
         signs = (patterns & 1) * 2 - 1  # (2**n, n) of +-1, every pattern once
     else:
         signs = np.random.default_rng(seed).choice((-1, 1), size=(n_mc, n))
-    means = np.abs(signs @ d) / n
-    # ">=" with a relative tolerance so the identity pattern always counts: the matrix
-    # product reproduces ``observed`` only up to rounding, at any scale of ``d``.
-    return float(np.mean(means >= observed * (1 - _REL_TOL)))
+    # ">=" with a tolerance so the identity pattern always counts: the matrix product
+    # reproduces the observed sum only up to rounding, at any scale of ``d``.
+    extreme = np.abs(signs @ d) >= threshold
+    if n > max_enum_n:  # Monte Carlo: the observed pattern counts, so the value is never 0
+        return float((extreme.sum() + 1) / (extreme.size + 1))
+    return float(np.mean(extreme))
 
 
 def holm(pvals) -> np.ndarray:
@@ -167,7 +188,9 @@ def ratio_bootstrap_ci(
     The two arguments are paired effects on the same replicates; a resample draws
     replicates, so both effects of a replicate stay together. Returns
     ``(ratio, low, high)``; ``nan`` when the inputs differ in length, hold fewer than two
-    replicates, or the denominator mean is zero.
+    replicates, or the denominator mean is zero. A resample whose denominator mean is zero
+    counts as an infinite ratio, and the ends are order statistics (no interpolation), the
+    lower one rounded down and the upper one up.
     """
     num = np.asarray(numerator, dtype=float).ravel()
     den = np.asarray(denominator, dtype=float).ravel()
@@ -183,9 +206,8 @@ def ratio_bootstrap_ci(
     den_means = np.abs(den[idx].mean(axis=1))
     with np.errstate(divide="ignore", invalid="ignore"):
         ratios = np.abs(num[idx].mean(axis=1)) / den_means
-    ratios = ratios[np.isfinite(ratios)]
-    if ratios.size == 0:
-        return float(ratio), np.nan, np.nan
+    ratios = np.where(np.isnan(ratios), np.inf, ratios)
     tail = (1 - confidence_level) / 2
-    low, high = np.quantile(ratios, [tail, 1 - tail])
+    low = np.quantile(ratios, tail, method="lower")
+    high = np.quantile(ratios, 1 - tail, method="higher")
     return float(ratio), float(low), float(high)

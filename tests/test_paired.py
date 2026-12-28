@@ -139,3 +139,59 @@ class TestRatioBootstrap:
         assert np.isnan(paired.ratio_bootstrap_ci([1.0], [2.0])).all()
         assert np.isnan(paired.ratio_bootstrap_ci([1.0, 2.0], [1.0, -1.0])).all()
         assert np.isnan(paired.ratio_bootstrap_ci([1.0, 2.0], [1.0])).all()
+
+
+def _exact_signflip_integers(d: list[int]) -> float:
+    """Exact two-sided sign-flip p-value for integers, by counting sums (no floats)."""
+    counts = {0: 1}
+    for value in d:
+        nxt: dict[int, int] = {}
+        for total, c in counts.items():
+            nxt[total + value] = nxt.get(total + value, 0) + c
+            nxt[total - value] = nxt.get(total - value, 0) + c
+        counts = nxt
+    observed = abs(sum(d))
+    extreme = sum(c for total, c in counts.items() if abs(total) >= observed)
+    return extreme / 2 ** len(d)
+
+
+class TestReviewCases:
+    """Cases an independent review of this module found untested."""
+
+    def test_zero_sum_gives_one_on_both_exact_paths(self):
+        d = [-0.4, 0.2, -0.5, 0.2, 0.2, 0.3]  # sums to zero up to rounding
+        assert paired.signflip_p(d) == 1.0
+        assert paired.signflip_p(d, max_enum_n=1) == 1.0
+
+    @pytest.mark.parametrize("n", [17, 24, 31])
+    def test_split_count_against_integer_reference(self, n):
+        d = np.random.default_rng(n).integers(-4, 7, size=n).tolist()  # many ties and zeros
+        if sum(d) == 0 or not any(d):
+            d[0] += 1
+        assert paired.signflip_p(d) == _exact_signflip_integers(d)
+
+    @pytest.mark.parametrize("n", [6, 11, 15])
+    def test_enumeration_against_integer_reference(self, n):
+        d = np.random.default_rng(100 + n).integers(-3, 5, size=n).tolist()
+        if not any(d):
+            d[0] = 1
+        assert paired.signflip_p(d) == _exact_signflip_integers(d)
+
+    def test_holm_is_capped_at_one(self):
+        assert paired.holm([0.6, 0.7, 0.9]) == pytest.approx([1.0, 1.0, 1.0])
+
+    def test_ratio_resamples_both_effects_together(self):
+        den = np.random.default_rng(4).normal(2.0, 1.0, size=28)
+        ratio, low, high = paired.ratio_bootstrap_ci(0.3 * den, den)
+        # proportional effects: any joint resample has the same ratio
+        assert (ratio, low, high) == pytest.approx((0.3, 0.3, 0.3))
+
+    def test_ratio_keeps_resamples_with_a_zero_denominator(self):
+        _, _, high = paired.ratio_bootstrap_ci([1.0, 1.0, 1.0, 1.0], [1.0, -1.0, 1.0, 1.0])
+        assert high == np.inf
+
+    def test_interval_kind_is_reported(self):
+        assert paired.bootstrap_ci_with_method(A)[2] == "BCa"
+        assert paired.bootstrap_ci_with_method([2.0, 2.0])[2] == "point"
+        assert paired.bootstrap_ci_with_method([2.0])[2] == "none"
+        assert paired.bootstrap_ci_with_method(A)[:2] == paired.bootstrap_ci(A)
