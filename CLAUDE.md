@@ -68,9 +68,24 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
   `study_figures.py` — reads the `spectral_*` sweep cells → width-sweep / alignment /
   truncation figures (`figures study`, folded into `figures all`).
 - `vision_spectra/utils/` — `reproducibility.py` (re-exports canonical seed/device +
-  `count_parameters`), `checkpointing.py`, `logging.py`, `visualization.py`.
+  `count_parameters`), `checkpointing.py`, `logging.py`, `visualization.py`, `provenance.py`
+  (`git_state`, `config_hash`, `file_sha256` for resumable runs).
+- **Large-ViT study (branch `study/large-vit`, Dec 2026; Track A = public checkpoints, no
+  training).** `experiments/run_checkpoint_spectra.py` is the `checkpoints` sub-app
+  (`inventory` / `run` / `report`): it reads the AugReg index (84 pre-trained checkpoints per
+  architecture for S/16 and B/16: 3 data-and-length cells x 28 recipes) and
+  `configs/large_vit/second_tier.yaml` (other training methods, every recipe value with its
+  source), extracts the six block matrices per block from `vit_jax` `.npz` or timm
+  safetensors files, and logs the float64 singular values to MLflow experiments
+  `checkpoints_{augreg,second_tier,control}`. `metrics/spectrum_descriptors.py` computes the
+  descriptors from stored singular values; `metrics/paired.py` holds the paired statistics
+  (BCa interval, exact sign-flip test, Holm, ratio bootstrap; ported from
+  mgrts/skewed-sequences); `analysis/checkpoint_report.py` rebuilds every Track A table and
+  figure. The analysis is frozen in `docs/PROTOCOL_LARGE_VIT.md`; the plan and the stage
+  rules are in `docs/STAGE0_PLAN_LARGE_VIT.md`.
 - `tests/` — `test_data.py`, `test_losses.py`, `test_metrics.py`, `test_training.py`,
-  `test_spectral_study.py`, `test_lora_adaptation.py`, `test_version.py` (plain pytest, **128 tests**; get the live count with
+  `test_spectral_study.py`, `test_lora_adaptation.py`, `test_paired.py`, `test_checkpoint_spectra.py`,
+  `test_checkpoint_report.py`, `test_version.py` (plain pytest, **198 tests**; get the live count with
   `poetry run pytest --collect-only -q`).
 
 ## How to run
@@ -87,6 +102,10 @@ vision-spectra spectral run-study --set updatenorm --workers 2 --device mps     
 vision-spectra spectral run-study --set revision --workers 2 --device mps              # Nov-2026 review controls (36 runs, 65-80 min each on an M5)
 vision-spectra lora run --bases w192_synlong,w192_path --datasets bloodmnist --ranks 0,1,4,16 --epochs 10 --device mps  # downstream adaptation of saved checkpoints
 vision-spectra figures all                            # MLflow -> figures/tables/stats
+vision-spectra checkpoints run --set control          # Gaussian reference spectra (Track A)
+vision-spectra checkpoints run --set augreg           # 168 AugReg checkpoints, one at a time, resumable (about 42 GB)
+vision-spectra checkpoints run --set second_tier      # the list in configs/large_vit/second_tier.yaml
+vision-spectra checkpoints report                     # every Track A table and figure -> references/figures/large_vit/track_a
 vision-spectra experiments run --losses cross_entropy focal   # loss comparison
 ```
 
@@ -159,6 +178,27 @@ No Makefile. Tooling is invoked directly:
 9. **Reproducibility reality.** `set_seed` seeds `random` + `numpy` + `torch` (+cuda) and
    enables `torch.use_deterministic_algorithms(warn_only=True)` on CPU/MPS too (not CUDA-
    gated). On Apple Silicon runs are not bit-reproducible — don't claim strict determinism.
+
+10. **Checkpoint study (Track A) contract.** (a) The published state is tagged
+    `published-technologies-14-888`; the study adds modules and never changes the numerics
+    of `metrics/spectral.py`, of existing cells or of existing figures. (b) The descriptors in
+    `spectrum_descriptors.py` repeat the definitions of `spectral.py` on stored singular
+    values; `tests/test_checkpoint_spectra.py::TestDescriptorParity` holds the two together,
+    so a change to one side must be made on both or not at all. `hill*` is the Hill tail
+    index, `rank_decay_slope` is `alpha_exponent`; they stay under separate names. (c) Runs
+    live in `checkpoints_*` experiments, apart from `spectral_*`, so the figure readers of
+    the training study never see them. A run is skipped when a FINISHED run has the same
+    `config_hash` (the hash of `CheckpointSpec.run_config()`): adding a field to
+    `run_config` or bumping `EXTRACTION_VERSION` makes every checkpoint run again. (d) Only
+    matrices of equal shape are compared; ViT-S and ViT-B are analysed separately; the
+    relative stable rank divides by the mean stable rank of the Gaussian control of the same
+    shape (seeds 20261229 to 20261238), which must be logged before `report`. (e) The 28
+    AugReg recipes are matched settings, not seeds; the analysis (contrasts, ratio, variance
+    shares, Holm families A1 = 8 and A2 = 48 p-values) is frozen in
+    `docs/PROTOCOL_LARGE_VIT.md`, and any change to it goes under "Deviations" there with a
+    date. (f) `report` prints PARTIAL until all listed checkpoints have a finished run;
+    nothing from a partial report is a result. (g) No number in a table or in the text is
+    typed by hand: `summary.md` is written from the same tables.
 
 ## Dev workflow
 
