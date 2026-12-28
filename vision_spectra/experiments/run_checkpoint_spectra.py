@@ -116,6 +116,8 @@ class CheckpointSpec(_StrictModel):
     format: Literal["augreg_npz", "timm_safetensors"]
     location: str = Field(description="URL of the file, or the Hugging Face repository id")
     filename: str = Field(default="", description="File inside the repository, if any")
+    revision: str = Field(default="", description="Commit of the repository, if pinned")
+    label: str = Field(default="", description="Short name for figures")
     licence: SourcedValue = Field(default_factory=SourcedValue)
     factors: dict[str, str] = Field(default_factory=dict, description="Design factors")
     recipe: dict[str, SourcedValue] = Field(default_factory=dict)
@@ -123,7 +125,7 @@ class CheckpointSpec(_StrictModel):
 
     def run_config(self) -> dict[str, Any]:
         """What identifies a run of this checkpoint (hashed for skip-if-finished)."""
-        return {
+        config: dict[str, Any] = {
             "id": self.id,
             "collection": self.collection,
             "arch": self.arch,
@@ -132,6 +134,9 @@ class CheckpointSpec(_StrictModel):
             "filename": self.filename,
             "extraction_version": EXTRACTION_VERSION,
         }
+        if self.revision:  # absent for unpinned files, so their hashes do not change
+            config["revision"] = self.revision
+        return config
 
 
 # =============================================================================
@@ -318,6 +323,7 @@ def obtain_file(spec: CheckpointSpec, checkpoint_dir: Path) -> Path:
         hf_hub_download(
             repo_id=spec.location,
             filename=spec.filename or "model.safetensors",
+            revision=spec.revision or None,
             local_dir=local_dir,
         )
     )
@@ -540,12 +546,18 @@ def process_checkpoint(
                 **{f"recipe_{k}": v.value[:500] for k, v in spec.recipe.items()},
             }
         )
-        path = obtain_file(spec, checkpoint_dir)
-        downloaded = time.perf_counter()
+        try:
+            path = obtain_file(spec, checkpoint_dir)
+            downloaded = time.perf_counter()
+            matrices = load_matrices(spec, path)
+        except Exception as err:
+            # Kept on the failed run so the report can list the exclusion with its reason.
+            mlflow.set_tag("failure_reason", f"{type(err).__name__}: {err}"[:500])
+            raise
         mlflow.log_params(
             {"file_sha256": file_sha256(path), "file_bytes": str(path.stat().st_size)}
         )
-        values = singular_values(load_matrices(spec, path))
+        values = singular_values(matrices)
         computed = time.perf_counter()
         _log_singular_values(values, {**spec.model_dump(), "run_config": spec.run_config()})
         timing = {
@@ -623,7 +635,7 @@ def run_collection(
     for i, spec in enumerate(todo, start=1):
         try:
             timing = process_checkpoint(spec, checkpoint_dir, experiment_id, keep_files=keep_files)
-        except (CheckpointShapeError, OSError, KeyError, ValueError) as err:
+        except Exception as err:  # one unreadable checkpoint must not stop the sweep
             # The failed run stays in MLflow with status FAILED; it is retried next time.
             logger.error(f"[{i}/{len(todo)}] {spec.id}: {type(err).__name__}: {err}")
             failures.append((spec.id, f"{type(err).__name__}: {err}"))
@@ -726,6 +738,40 @@ def run_command(
         )
     if result["failures"]:
         raise typer.Exit(code=1)
+
+
+@app.command("report")
+def report_command(
+    output: Path = typer.Option(
+        Path("references/figures/large_vit/track_a"), "--output", "-o", help="Output directory"
+    ),
+    archs: str = typer.Option("S/16,B/16", "--archs"),
+    checkpoint_dir: Path = typer.Option(CHECKPOINT_DIR, "--checkpoint-dir"),
+    second_tier: Path = typer.Option(SECOND_TIER_YAML, "--second-tier"),
+    mlruns: Path = typer.Option(MLRUNS_DIR, "--mlruns", help="MLflow store to read"),
+) -> None:
+    """Rebuild every table and figure of Track A from the logged runs."""
+    from vision_spectra.analysis.checkpoint_report import generate_report
+
+    selected = _parse_archs(archs)
+    mlflow.set_tracking_uri(str(mlruns))
+    augreg = collect_specs("augreg", selected, checkpoint_dir, second_tier)
+    tier = (
+        collect_specs("second_tier", selected, checkpoint_dir, second_tier)
+        if (second_tier.exists())
+        else []
+    )
+    write_inventory([*augreg, *tier], output / "inventory.csv")
+    status = generate_report(output, [s.id for s in augreg], tier)
+    typer.echo(
+        f"AugReg {status['augreg_finished']}/{status['augreg_listed']}, second tier "
+        f"{status['second_tier_finished']}/{status['second_tier_listed']}; "
+        f"{len(status['tables'])} tables and {len(status['figures'])} figure files in {output}"
+    )
+    if not status["complete"]:
+        typer.echo(
+            "PARTIAL: the collection is not complete; nothing in this report is a result yet"
+        )
 
 
 if __name__ == "__main__":
