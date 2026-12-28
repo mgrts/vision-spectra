@@ -20,6 +20,7 @@ from loguru import logger
 
 from vision_spectra import __version__
 from vision_spectra.analysis.publication_figures import app as figures_app
+from vision_spectra.experiments.run_checkpoint_spectra import app as checkpoints_app
 from vision_spectra.experiments.run_classification_experiments import (
     app as experiments_app,
 )
@@ -46,6 +47,8 @@ app.add_typer(spectral_app, name="spectral")
 app.add_typer(synthetic_app, name="synthetic")
 # Downstream check of the spectral study: low-rank adaptation of its final checkpoints.
 app.add_typer(lora_app, name="lora")
+# Large-ViT study, Track A: weight spectra of public checkpoints (no training).
+app.add_typer(checkpoints_app, name="checkpoints")
 
 
 # =============================================================================
