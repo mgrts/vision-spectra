@@ -1,0 +1,741 @@
+about: 'Second tier of Track A (docs/PROTOCOL_LARGE_VIT.md, section 5): checkpoints of other training methods. Descriptive only. Every recipe value was read at its source on 2026-12-29; an empty value means not published. arch names the block-matrix shapes (S/16: width 384, B/16: width 768), the patch size is a recipe field. Sources in square brackets are listed under sources.'
+not_included:
+- id: vit_base_patch16_clip_224.openai
+  reason: the hub repository has no file in the timm layout (decided from the file list, before any spectrum was computed)
+- id: eva02_base_patch14_224.mim_in22k
+  reason: different block layout (decided in the Stage 0 plan)
+- id: DINOv3 checkpoints
+  reason: licence is not a standard open one (decided in the Stage 0 plan)
+sources:
+  DeiT: Touvron et al., Training data-efficient image transformers & distillation through attention, ICML 2021, arXiv:2012.12877; https://ar5iv.labs.arxiv.org/html/2012.12877
+  DeiT-RM: https://raw.githubusercontent.com/facebookresearch/deit/main/README_deit.md
+  D3: 'Touvron et al., DeiT III: Revenge of the ViT, ECCV 2022, arXiv:2204.07118; https://ar5iv.labs.arxiv.org/html/2204.07118'
+  D3-RM: https://raw.githubusercontent.com/facebookresearch/deit/main/README_revenge.md
+  timm-deit: https://raw.githubusercontent.com/huggingface/pytorch-image-models/main/timm/models/deit.py
+  timm-vit: https://raw.githubusercontent.com/huggingface/pytorch-image-models/main/timm/models/vision_transformer.py
+  DINO: Caron et al., Emerging Properties in Self-Supervised Vision Transformers, ICCV 2021, arXiv:2104.14294; https://ar5iv.labs.arxiv.org/html/2104.14294
+  DINO-RM: https://raw.githubusercontent.com/facebookresearch/dino/main/README.md
+  DINO-argsS: https://dl.fbaipublicfiles.com/dino/dino_deitsmall16_pretrain/args.txt
+  DINO-argsB: https://dl.fbaipublicfiles.com/dino/dino_vitbase16_pretrain/args.txt
+  DV2: 'Oquab et al., DINOv2: Learning Robust Visual Features without Supervision, TMLR 2024, arXiv:2304.07193; https://ar5iv.labs.arxiv.org/html/2304.07193'
+  DV2-MC: https://raw.githubusercontent.com/facebookresearch/dinov2/main/MODEL_CARD.md
+  MAE: He et al., Masked Autoencoders Are Scalable Vision Learners, CVPR 2022, arXiv:2111.06377; https://ar5iv.labs.arxiv.org/html/2111.06377
+  MAE-RM: https://raw.githubusercontent.com/facebookresearch/mae/main/README.md
+  MAE-FT: https://raw.githubusercontent.com/facebookresearch/mae/main/FINETUNE.md
+  ViT: 'Dosovitskiy et al., An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale, ICLR 2021, arXiv:2010.11929; https://ar5iv.labs.arxiv.org/html/2010.11929'
+  SAM: Chen et al., When Vision Transformers Outperform ResNets without Pre-training or Strong Data Augmentations, ICLR 2022, arXiv:2106.01548; https://ar5iv.labs.arxiv.org/html/2106.01548
+  LAION-card: https://huggingface.co/laion/CLIP-ViT-B-16-laion2B-s34B-b88K
+  Cherti: Cherti et al., Reproducible scaling laws for contrastive language-image learning, CVPR 2023, arXiv:2212.07143; https://ar5iv.labs.arxiv.org/html/2212.07143
+checkpoints:
+- id: deit_small_patch16_224.fb_in1k
+  arch: S/16
+  format: timm_safetensors
+  location: timm/deit_small_patch16_224.fb_in1k
+  filename: model.safetensors
+  revision: 91327a9c99f98fe6b524cd4d397b7226b80e1365
+  label: DeiT
+  licence:
+    value: Apache-2.0
+    source: '[DeiT-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: supervised classification, no distillation
+      source: '[DeiT-RM] Model Zoo; [DeiT] Table 9'
+    data_set:
+      value: ImageNet-1k
+      source: '[DeiT] Introduction; timm model card'
+    training_images:
+      value: '1281167'
+      source: '[DeiT] Table 6, row ImageNet, column Train size'
+    epochs:
+      value: '300'
+      source: '[DeiT] Table 9, row Epochs; [DeiT-RM] Training'
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '1024'
+      source: '[DeiT] Table 9, row Batch size'
+      note: Table 9 has one column for the method, labelled DeiT-B; no separate DeiT-S column
+    optimizer:
+      value: AdamW
+      source: '[DeiT] Table 9, row Optimizer'
+      note: betas not published
+    learning_rate:
+      value: 0.0005 x batch size / 512
+      source: '[DeiT] Table 9, row learning rate'
+      note: rule as printed; no numeric peak in Table 9
+    weight_decay:
+      value: '0.05'
+      source: '[DeiT] Table 9, row Weight decay'
+    schedule:
+      value: cosine, 5 warm-up epochs
+      source: '[DeiT] Table 9'
+    resolution:
+      value: '224'
+      source: '[DeiT] Section 6'
+    patch_size:
+      value: '16'
+      source: '[DeiT] Section 3'
+  notes: 'weights: [timm-deit] points to the file of the [DeiT-RM] model zoo'
+- id: deit_base_patch16_224.fb_in1k
+  arch: B/16
+  format: timm_safetensors
+  location: timm/deit_base_patch16_224.fb_in1k
+  filename: model.safetensors
+  revision: b78cc5532a69df6bcad9c3a8d76653fd20b31ac6
+  label: DeiT
+  licence:
+    value: Apache-2.0
+    source: '[DeiT-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: supervised classification, no distillation
+      source: '[DeiT-RM] Model Zoo; [DeiT] Table 9'
+    data_set:
+      value: ImageNet-1k
+      source: '[DeiT] Introduction; timm model card'
+    training_images:
+      value: '1281167'
+      source: '[DeiT] Table 6, row ImageNet, column Train size'
+    epochs:
+      value: '300'
+      source: '[DeiT] Table 9, row Epochs; [DeiT-RM] Training'
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '1024'
+      source: '[DeiT] Table 9, row Batch size'
+      note: Table 9 has one column for the method, labelled DeiT-B; no separate DeiT-S column
+    optimizer:
+      value: AdamW
+      source: '[DeiT] Table 9, row Optimizer'
+      note: betas not published
+    learning_rate:
+      value: 0.0005 x batch size / 512
+      source: '[DeiT] Table 9, row learning rate'
+      note: rule as printed; no numeric peak in Table 9
+    weight_decay:
+      value: '0.05'
+      source: '[DeiT] Table 9, row Weight decay'
+    schedule:
+      value: cosine, 5 warm-up epochs
+      source: '[DeiT] Table 9'
+    resolution:
+      value: '224'
+      source: '[DeiT] Section 6'
+    patch_size:
+      value: '16'
+      source: '[DeiT] Section 3'
+  notes: 'weights: [timm-deit] points to the file of the [DeiT-RM] model zoo'
+- id: deit3_small_patch16_224.fb_in1k
+  arch: S/16
+  format: timm_safetensors
+  location: timm/deit3_small_patch16_224.fb_in1k
+  filename: model.safetensors
+  revision: f3f500f06a4e005ba9f75277265cf96de6809031
+  label: DeiT III
+  licence:
+    value: Apache-2.0
+    source: '[D3-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: supervised classification, binary cross-entropy
+      source: '[D3] Table 1, row Loss; [D3-RM] flag --bce-loss'
+    data_set:
+      value: ImageNet-1k
+      source: '[D3-RM] ImageNet-1k pre-training table; timm model card'
+    training_images:
+      value: ''
+      note: not published in this paper
+    epochs:
+      value: '800'
+      source: '[D3-RM] training commands'
+      note: the README lists one ImageNet-1k file per model; the 800-epoch run is identified by matching the zoo accuracy to Table 15 (ViT-S) or Table 6 (ViT-B) of [D3] and by the README commands, not by an explicit statement [VERIFY]
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '2048'
+      source: '[D3] Table 1, row Batch size'
+      note: 'README command: --batch 256 on 8 GPUs'
+    optimizer:
+      value: LAMB
+      source: '[D3] Table 1, row Optimizer; [D3-RM]'
+      note: betas not published
+    learning_rate:
+      value: '0.004'
+      source: '[D3-RM] training commands'
+      note: 'sources disagree for ViT-S: [D3] Table 1 gives 0.003'
+    weight_decay:
+      value: '0.05'
+      source: '[D3-RM] training commands'
+      note: '[D3] Table 1 gives 0.02 for the 400-epoch default; Appendix B raises it to 0.05 for longer training'
+    schedule:
+      value: cosine, 5 warm-up epochs
+      source: '[D3] Table 1; [D3-RM]'
+    resolution:
+      value: '224'
+      source: '[D3-RM] --input-size'
+    patch_size:
+      value: '16'
+      source: '[D3] Table 6 caption'
+  notes: 'has LayerScale; weights: [timm-deit] points to deit_3_small_224_1k.pth'
+- id: deit3_base_patch16_224.fb_in1k
+  arch: B/16
+  format: timm_safetensors
+  location: timm/deit3_base_patch16_224.fb_in1k
+  filename: model.safetensors
+  revision: 19c7b54db6681c96466eaa67507afba7cf8db449
+  label: DeiT III
+  licence:
+    value: Apache-2.0
+    source: '[D3-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: supervised classification, binary cross-entropy
+      source: '[D3] Table 1, row Loss; [D3-RM] flag --bce-loss'
+    data_set:
+      value: ImageNet-1k
+      source: '[D3-RM] ImageNet-1k pre-training table; timm model card'
+    training_images:
+      value: ''
+      note: not published in this paper
+    epochs:
+      value: 800 at 192 px, then 20 at 224 px
+      source: '[D3-RM] training commands'
+      note: the README lists one ImageNet-1k file per model; the 800-epoch run is identified by matching the zoo accuracy to Table 15 (ViT-S) or Table 6 (ViT-B) of [D3] and by the README commands, not by an explicit statement [VERIFY]
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '2048'
+      source: '[D3] Table 1, row Batch size'
+      note: 'README command: --batch 256 on 8 GPUs'
+    optimizer:
+      value: LAMB; AdamW for the 20 epochs at 224 px
+      source: '[D3] Table 1, row Optimizer; [D3-RM]'
+      note: betas not published
+    learning_rate:
+      value: 0.003; 0.00001 for the 20 epochs at 224 px
+      source: '[D3-RM] training commands'
+      note: '[D3] Table 1 agrees for the first phase'
+    weight_decay:
+      value: 0.05; 0.1 for the 20 epochs at 224 px
+      source: '[D3-RM] training commands'
+      note: '[D3] Table 1 gives 0.02 for the 400-epoch default; Appendix B raises it to 0.05 for longer training'
+    schedule:
+      value: cosine, 5 warm-up epochs
+      source: '[D3] Table 1; [D3-RM]'
+    resolution:
+      value: 192, then 224
+      source: '[D3-RM] --input-size'
+    patch_size:
+      value: '16'
+      source: '[D3] Table 6 caption'
+  notes: 'has LayerScale; two training phases; weights: [timm-deit] points to deit_3_base_224_1k.pth'
+- id: deit3_small_patch16_224.fb_in22k_ft_in1k
+  arch: S/16
+  format: timm_safetensors
+  location: timm/deit3_small_patch16_224.fb_in22k_ft_in1k
+  filename: model.safetensors
+  revision: eca139c3ff931ec68bed87677b68d247a7bdddf8
+  label: DeiT III 21k
+  licence:
+    value: Apache-2.0
+    source: '[D3-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: supervised classification; cross-entropy on ImageNet-21k, then fine-tuning on ImageNet-1k
+      source: '[D3] Table 1, row Loss'
+    data_set:
+      value: ImageNet-21k, then ImageNet-1k
+      source: '[D3-RM] ImageNet-21k pre-training table; timm model card'
+      note: version of ImageNet-21k not stated
+    training_images:
+      value: ''
+      note: not published
+    epochs:
+      value: 240 on ImageNet-21k, then 50 on ImageNet-1k
+      source: '[D3-RM] training commands'
+      note: 240 identified by matching the zoo accuracy to Table 5 of [D3] and by the README commands [VERIFY]; the paper default is 90
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '2048'
+      source: '[D3] Table 1, row Batch size'
+      note: 'README commands: 128 x 16 GPUs (ViT-S), 64 x 32 GPUs (ViT-B)'
+    optimizer:
+      value: LAMB
+      source: '[D3] Table 1; [D3-RM]'
+      note: betas not published
+    learning_rate:
+      value: 0.001, then 0.0003
+      source: '[D3-RM] training commands'
+      note: 'sources disagree for the first phase: [D3] Table 1 gives 0.003'
+    weight_decay:
+      value: '0.02'
+      source: '[D3] Table 1; [D3-RM]'
+    schedule:
+      value: cosine, 5 warm-up epochs
+      source: '[D3] Table 1; [D3-RM]'
+    resolution:
+      value: '224'
+      source: '[D3-RM] --input-size'
+    patch_size:
+      value: '16'
+      source: '[D3] Table 6 caption'
+  notes: has LayerScale; fine-tuned on ImageNet-1k after pre-training
+- id: deit3_base_patch16_224.fb_in22k_ft_in1k
+  arch: B/16
+  format: timm_safetensors
+  location: timm/deit3_base_patch16_224.fb_in22k_ft_in1k
+  filename: model.safetensors
+  revision: b5791d4983082b0c680da556954beb5b1962e85f
+  label: DeiT III 21k
+  licence:
+    value: Apache-2.0
+    source: '[D3-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: supervised classification; cross-entropy on ImageNet-21k, then fine-tuning on ImageNet-1k
+      source: '[D3] Table 1, row Loss'
+    data_set:
+      value: ImageNet-21k, then ImageNet-1k
+      source: '[D3-RM] ImageNet-21k pre-training table; timm model card'
+      note: version of ImageNet-21k not stated
+    training_images:
+      value: ''
+      note: not published
+    epochs:
+      value: 240 on ImageNet-21k, then 50 on ImageNet-1k
+      source: '[D3-RM] training commands'
+      note: 240 identified by matching the zoo accuracy to Table 5 of [D3] and by the README commands [VERIFY]; the paper default is 90
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '2048'
+      source: '[D3] Table 1, row Batch size'
+      note: 'README commands: 128 x 16 GPUs (ViT-S), 64 x 32 GPUs (ViT-B)'
+    optimizer:
+      value: LAMB
+      source: '[D3] Table 1; [D3-RM]'
+      note: betas not published
+    learning_rate:
+      value: 0.001, then 0.0003
+      source: '[D3-RM] training commands'
+      note: 'sources disagree for the first phase: [D3] Table 1 gives 0.003'
+    weight_decay:
+      value: '0.02'
+      source: '[D3] Table 1; [D3-RM]'
+    schedule:
+      value: cosine, 5 warm-up epochs
+      source: '[D3] Table 1; [D3-RM]'
+    resolution:
+      value: '224'
+      source: '[D3-RM] --input-size'
+    patch_size:
+      value: '16'
+      source: '[D3] Table 6 caption'
+  notes: has LayerScale; fine-tuned on ImageNet-1k after pre-training
+- id: vit_small_patch16_224.dino
+  arch: S/16
+  format: timm_safetensors
+  location: timm/vit_small_patch16_224.dino
+  filename: model.safetensors
+  revision: 10e440b8a34dfd657a90f2fcaa988c6b6a2f0da4
+  label: DINO
+  licence:
+    value: Apache-2.0
+    source: '[DINO-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: self-distillation with a momentum teacher, no labels
+      source: '[DINO] Section 3.1'
+    data_set:
+      value: ImageNet-1k without labels
+      source: '[DINO] Implementation details; timm model card'
+    training_images:
+      value: ''
+      note: not published
+    epochs:
+      value: '800'
+      source: '[DINO-argsS] key epochs'
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '1024'
+      source: '[DINO-argsS] keys batch_size_per_gpu (64) and world_size (16)'
+    optimizer:
+      value: AdamW
+      source: '[DINO-argsS] key optimizer'
+      note: betas not published
+    learning_rate:
+      value: '0.0005'
+      source: '[DINO-argsS] key lr'
+      note: base value; the paper and code scale it by batch size / 256
+    weight_decay:
+      value: 0.04 rising to 0.4 on a cosine schedule
+      source: '[DINO-argsS] keys weight_decay, weight_decay_end'
+    schedule:
+      value: cosine, 10 warm-up epochs
+      source: '[DINO-argsS] key warmup_epochs; [DINO] Implementation details'
+    resolution:
+      value: two crops at 224 and ten at 96
+      source: '[DINO] Section 3.1; [DINO-argsS] key local_crops_number'
+    patch_size:
+      value: '16'
+      source: '[DINO-argsS] key patch_size'
+  notes: 'weights: [timm-vit] points to dino_deitsmall16_pretrain.pth'
+- id: vit_base_patch16_224.dino
+  arch: B/16
+  format: timm_safetensors
+  location: timm/vit_base_patch16_224.dino
+  filename: model.safetensors
+  revision: 4735e392aa9f07d74d9aa296f7be800da73699df
+  label: DINO
+  licence:
+    value: Apache-2.0
+    source: '[DINO-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: self-distillation with a momentum teacher, no labels
+      source: '[DINO] Section 3.1'
+    data_set:
+      value: ImageNet-1k without labels
+      source: '[DINO] Implementation details; timm model card'
+    training_images:
+      value: ''
+      note: not published
+    epochs:
+      value: '400'
+      source: '[DINO-argsB] key epochs'
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '1024'
+      source: '[DINO-argsB] keys batch_size_per_gpu (32) and world_size (32)'
+    optimizer:
+      value: AdamW
+      source: '[DINO-argsB] key optimizer'
+      note: betas not published
+    learning_rate:
+      value: '0.00075'
+      source: '[DINO-argsB] key lr'
+      note: base value; the paper and code scale it by batch size / 256
+    weight_decay:
+      value: 0.04 rising to 0.4 on a cosine schedule
+      source: '[DINO-argsB] keys weight_decay, weight_decay_end'
+    schedule:
+      value: cosine, 10 warm-up epochs
+      source: '[DINO-argsB] key warmup_epochs; [DINO] Implementation details'
+    resolution:
+      value: two crops at 224 and ten at 96
+      source: '[DINO] Section 3.1; [DINO-argsB] key local_crops_number'
+    patch_size:
+      value: '16'
+      source: '[DINO-argsB] key patch_size'
+  notes: 'weights: [timm-vit] points to dino_vitbase16_pretrain.pth'
+- id: vit_small_patch14_dinov2.lvd142m
+  arch: S/16
+  format: timm_safetensors
+  location: timm/vit_small_patch14_dinov2.lvd142m
+  filename: model.safetensors
+  revision: 4610ca143709d58a633b6397a74412c2c3842454
+  label: DINOv2
+  licence:
+    value: Apache-2.0
+    source: '[DV2-MC]; timm model card'
+  recipe:
+    objective:
+      value: self-supervised (self-distillation and masked image modelling); distilled from a frozen ViT-g
+      source: '[DV2-MC] Training objective, Distillation; [DV2] Section 5'
+    data_set:
+      value: LVD-142M
+      source: '[DV2-MC] Training data; timm model card'
+    training_images:
+      value: '142109386'
+      source: '[DV2] Table 15, total row'
+    epochs:
+      value: ''
+      note: not published; iterations are
+    steps:
+      value: '625000'
+      source: '[DV2] Table 16 caption'
+    batch_size:
+      value: '2048'
+      source: '[DV2] Table 16, column Batch size'
+    optimizer:
+      value: AdamW
+      source: '[DV2] Table 16 caption'
+      note: betas not published for these runs
+    learning_rate:
+      value: '0.001'
+      source: '[DV2] Table 16, column LR'
+    weight_decay:
+      value: 0.04 rising to 0.2 on a cosine schedule
+      source: '[DV2] Table 16 caption'
+    schedule:
+      value: warm-up of 100k iterations
+      source: '[DV2] Table 16 caption'
+      note: decay after the warm-up not stated in the caption
+    resolution:
+      value: crops at 224 and 98; a short final period at 518
+      source: '[DV2] Sections 4 and 5, Appendix B.2'
+      note: whether the 518 px period applies to the distilled models is not stated
+    patch_size:
+      value: '14'
+      source: '[DV2-MC] Architectures'
+  notes: 'patch size 14: arch gives the block shapes only; has LayerScale'
+- id: vit_base_patch14_dinov2.lvd142m
+  arch: B/16
+  format: timm_safetensors
+  location: timm/vit_base_patch14_dinov2.lvd142m
+  filename: model.safetensors
+  revision: 4685c99dabffe5affac90bd99dbffd25801ae58d
+  label: DINOv2
+  licence:
+    value: Apache-2.0
+    source: '[DV2-MC]; timm model card'
+  recipe:
+    objective:
+      value: self-supervised (self-distillation and masked image modelling); distilled from a frozen ViT-g
+      source: '[DV2-MC] Training objective, Distillation; [DV2] Section 5'
+    data_set:
+      value: LVD-142M
+      source: '[DV2-MC] Training data; timm model card'
+    training_images:
+      value: '142109386'
+      source: '[DV2] Table 15, total row'
+    epochs:
+      value: ''
+      note: not published; iterations are
+    steps:
+      value: '625000'
+      source: '[DV2] Table 16 caption'
+    batch_size:
+      value: '2048'
+      source: '[DV2] Table 16, column Batch size'
+    optimizer:
+      value: AdamW
+      source: '[DV2] Table 16 caption'
+      note: betas not published for these runs
+    learning_rate:
+      value: '0.001'
+      source: '[DV2] Table 16, column LR'
+    weight_decay:
+      value: 0.04 rising to 0.2 on a cosine schedule
+      source: '[DV2] Table 16 caption'
+    schedule:
+      value: warm-up of 100k iterations
+      source: '[DV2] Table 16 caption'
+      note: decay after the warm-up not stated in the caption
+    resolution:
+      value: crops at 224 and 98; a short final period at 518
+      source: '[DV2] Sections 4 and 5, Appendix B.2'
+      note: whether the 518 px period applies to the distilled models is not stated
+    patch_size:
+      value: '14'
+      source: '[DV2-MC] Architectures'
+  notes: 'patch size 14: arch gives the block shapes only; has LayerScale'
+- id: vit_base_patch16_224.mae
+  arch: B/16
+  format: timm_safetensors
+  location: timm/vit_base_patch16_224.mae
+  filename: model.safetensors
+  revision: a64dffd137c0cc3b09d9a1f55fa70fbddd3bf53a
+  label: MAE
+  licence:
+    value: CC-BY-NC-4.0
+    source: '[MAE-RM] section License; timm model card'
+  recipe:
+    objective:
+      value: masked image modelling (masked autoencoder, normalised pixel target, mask ratio 0.75)
+      source: '[MAE-FT] note on the provided models; [MAE] Table 3 caption'
+    data_set:
+      value: ImageNet-1k
+      source: '[MAE] Section 4'
+    training_images:
+      value: ''
+      note: not published
+    epochs:
+      value: '1600'
+      source: '[MAE-FT] note on the provided models'
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '4096'
+      source: '[MAE] Table 8, row batch size'
+    optimizer:
+      value: AdamW (beta1 0.9, beta2 0.95)
+      source: '[MAE] Table 8, rows optimizer, optimizer momentum'
+    learning_rate:
+      value: 0.00015 x batch size / 256
+      source: '[MAE] Table 8, row base learning rate; Appendix A.1'
+    weight_decay:
+      value: '0.05'
+      source: '[MAE] Table 8, row weight decay'
+    schedule:
+      value: cosine, 40 warm-up epochs
+      source: '[MAE] Table 8'
+    resolution:
+      value: '224'
+      source: '[MAE] Section 4'
+      note: not listed in Table 8
+    patch_size:
+      value: '16'
+      source: '[MAE] Table 3 caption'
+  notes: encoder of the masked autoencoder, before fine-tuning
+- id: vit_base_patch16_224.orig_in21k
+  arch: B/16
+  format: timm_safetensors
+  location: timm/vit_base_patch16_224.orig_in21k
+  filename: model.safetensors
+  revision: ba93fb27cf66db1117ac67bb6e9e4a599df98b87
+  label: ViT 21k
+  licence:
+    value: Apache-2.0
+    source: timm model card; LICENSE of google-research/vision_transformer
+  recipe:
+    objective:
+      value: supervised classification
+      source: '[ViT] Section 4.1'
+    data_set:
+      value: ImageNet-21k
+      source: '[ViT] Section 4.1 Datasets; timm model card'
+    training_images:
+      value: 14M
+      source: '[ViT] Section 4.1 Datasets'
+      note: rounded figure as printed
+    epochs:
+      value: '90'
+      source: '[ViT] Table 3, row ViT-B/{16,32} ImageNet-21k'
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '4096'
+      source: '[ViT] Section 4.1 Training & Fine-tuning'
+    optimizer:
+      value: Adam (beta1 0.9, beta2 0.999)
+      source: '[ViT] Section 4.1 Training & Fine-tuning'
+    learning_rate:
+      value: '0.001'
+      source: '[ViT] Table 3, column Base LR'
+    weight_decay:
+      value: '0.03'
+      source: '[ViT] Table 3, row ViT-B/{16,32} ImageNet-21k'
+      note: 'the paper disagrees with itself: Section 4.1 states 0.1 for all models'
+    schedule:
+      value: linear decay, warm-up of 10k steps
+      source: '[ViT] Table 3'
+    resolution:
+      value: '224'
+      source: '[ViT] Table 3 caption'
+    patch_size:
+      value: '16'
+      source: '[ViT] Section 4.1'
+  notes: the timm card says the weights were trained by the paper's authors; no source ties the file to the Table 3 run explicitly [VERIFY]
+- id: vit_base_patch16_224.sam_in1k
+  arch: B/16
+  format: timm_safetensors
+  location: timm/vit_base_patch16_224.sam_in1k
+  filename: model.safetensors
+  revision: 9549a58a4a1439f13f0f81d724da8b6b293b0c71
+  label: SAM
+  licence:
+    value: Apache-2.0
+    source: timm model card; LICENSE of google-research/vision_transformer
+  recipe:
+    objective:
+      value: supervised classification with sharpness-aware minimisation (rho 0.2)
+      source: '[SAM] Table 11, row ViT-B/16-SAM'
+    data_set:
+      value: ImageNet-1k
+      source: '[SAM] Table 12 caption; timm model card'
+    training_images:
+      value: ''
+      note: not published
+    epochs:
+      value: '300'
+      source: '[SAM] Table 12, row Epoch, column ViT'
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: '4096'
+      source: '[SAM] Table 12, row Batch size'
+    optimizer:
+      value: AdamW (beta1 0.9, beta2 0.999) inside SAM
+      source: '[SAM] Table 12, rows Optimizer, Adam'
+    learning_rate:
+      value: '0.003'
+      source: '[SAM] Table 12, row Peak learning rate'
+    weight_decay:
+      value: '0.3'
+      source: '[SAM] Table 12, row Weight decay'
+    schedule:
+      value: cosine, warm-up of 10k steps
+      source: '[SAM] Table 12'
+    resolution:
+      value: '224'
+      source: '[SAM] Table 12, row Input resolution'
+    patch_size:
+      value: '16'
+      source: '[SAM] Table 11'
+  notes: 'weights: [timm-vit] loads vit_models/sam/ViT-B_16.npz; its identity with the Table 11 and 12 run is not stated explicitly [VERIFY]'
+- id: vit_base_patch16_clip_224.laion2b
+  arch: B/16
+  format: timm_safetensors
+  location: timm/vit_base_patch16_clip_224.laion2b
+  filename: model.safetensors
+  revision: fbadfdd1c0e903c58855b70ae04740b22da9d305
+  label: CLIP LAION-2B
+  licence:
+    value: Apache-2.0
+    source: timm model card
+    note: 'sources disagree: the LAION model card says MIT'
+  recipe:
+    objective:
+      value: contrastive image-text training (image tower only)
+      source: '[LAION-card] Model Description; timm model card'
+    data_set:
+      value: LAION-2B (English subset of LAION-5B)
+      source: '[LAION-card] Training Data'
+    training_images:
+      value: about 2 billion image-text pairs
+      source: '[LAION-card] Training Data'
+      note: no exact count
+    epochs:
+      value: ''
+      note: not published
+    steps:
+      value: ''
+      note: not published
+    batch_size:
+      value: ''
+      note: the model card leaves the training procedure empty; [Cherti] Table 18, row B/16 LAION-2B 34B, would give 88064 but the identity of that run with this checkpoint is inferred from the repository name and the matching accuracy, not stated [VERIFY]
+    optimizer:
+      value: ''
+      note: the model card leaves the training procedure empty; [Cherti] Table 18, row B/16 LAION-2B 34B, would give AdamW (beta1 0.9, beta2 0.98; Section 3) but the identity of that run with this checkpoint is inferred from the repository name and the matching accuracy, not stated [VERIFY]
+    learning_rate:
+      value: ''
+      note: the model card leaves the training procedure empty; [Cherti] Table 18, row B/16 LAION-2B 34B, would give 0.001 but the identity of that run with this checkpoint is inferred from the repository name and the matching accuracy, not stated [VERIFY]
+    weight_decay:
+      value: ''
+      note: the model card leaves the training procedure empty; [Cherti] Table 18, row B/16 LAION-2B 34B, would give 0.2 (Section 3) but the identity of that run with this checkpoint is inferred from the repository name and the matching accuracy, not stated [VERIFY]
+    schedule:
+      value: ''
+      note: the model card leaves the training procedure empty; [Cherti] Table 18, row B/16 LAION-2B 34B, would give cosine with 10k warm-up steps but the identity of that run with this checkpoint is inferred from the repository name and the matching accuracy, not stated [VERIFY]
+    resolution:
+      value: ''
+      note: not published on the model card; 224 in the model name
+    patch_size:
+      value: '16'
+      source: model name

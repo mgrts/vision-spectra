@@ -330,3 +330,26 @@ class TestProvenance:
         state = git_state()
         assert set(state) == {"git_commit", "git_dirty"}
         assert state["git_dirty"] in {"true", "false", "unknown"}
+
+
+class TestCommittedSecondTier:
+    """The committed list: it loads, and no recipe value stands without a source."""
+
+    def test_every_value_has_a_source(self):
+        specs = rcs.load_second_tier()
+        assert len(specs) >= 10 and {s.arch for s in specs} == {"S/16", "B/16"}
+        required = {
+            "steps",
+            "batch_size",
+            "learning_rate",
+            "weight_decay",
+            "optimizer",
+            "data_set",
+            "resolution",
+            "patch_size",
+        }
+        for spec in specs:
+            assert required <= set(spec.recipe), spec.id
+            assert len(spec.revision) == 40 and spec.licence.value and spec.licence.source, spec.id
+            for name, item in spec.recipe.items():
+                assert item.source or not item.value, (spec.id, name)
