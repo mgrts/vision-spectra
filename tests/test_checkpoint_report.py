@@ -258,7 +258,7 @@ class TestEndToEnd:
         assert result["ran"] == 84 and not result["failures"]
 
         out = store / "report"
-        status = cr.generate_report(out, [s.id for s in specs], [])
+        status = cr.generate_report(out, specs, [])
         assert status["complete"] and status["augreg_finished"] == 84
         assert status["complete_recipes_min"] == 28
         for name in (
@@ -309,7 +309,7 @@ class TestEndToEnd:
         rcs.run_control(("S/16",), seeds=(1, 2))
         rcs.run_collection(specs[:5], "augreg", store / "ckpt")
         out = store / "report"
-        status = cr.generate_report(out, [s.id for s in specs], [])
+        status = cr.generate_report(out, specs, [])
         assert not status["complete"] and status["complete_recipes_min"] == 1
         assert "PARTIAL" in (out / "summary.md").read_text()
         exclusions = pd.read_csv(out / "exclusions.csv")
@@ -318,3 +318,115 @@ class TestEndToEnd:
     def test_missing_control_is_an_error(self, store):
         with pytest.raises(RuntimeError, match="control"):
             cr.generate_report(store / "report", [], [])
+
+
+class TestReviewCases:
+    """Cases an independent review of the report found untested."""
+
+    def test_relative_stable_rank_uses_the_control_of_the_same_shape(self):
+        control = pd.DataFrame(
+            [
+                {"arch": "S/16", "kind": "square", "stable_rank": 10.0},
+                {"arch": "S/16", "kind": "mlp", "stable_rank": 40.0},
+            ]
+        )
+        s = np.array([2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])  # stable rank 11 / 4
+        run = cr.LoadedRun("c", "augreg", "S/16", {}, {"b00_query": s, "b00_fc1": s, "b00_fc2": s})
+        table = cr.matrix_table([run], control).set_index("family")
+        assert table.loc["query", "rel_stable_rank"] == pytest.approx(2.75 / 10 - 1)
+        assert table.loc["fc1", "rel_stable_rank"] == pytest.approx(2.75 / 40 - 1)
+        assert table.loc["fc2", "rel_stable_rank"] == pytest.approx(2.75 / 40 - 1)
+
+    def test_a_matrix_without_a_value_makes_the_mean_undefined(self):
+        rows = [
+            {
+                "collection": "augreg",
+                "checkpoint_id": "c",
+                "arch": "S/16",
+                "block": 0,
+                "family": family,
+                **{d: 1.0 for d in (*cr.DESCRIPTORS, "stable_rank")},
+            }
+            for family in cr.FAMILIES
+        ]
+        rows[0]["hill"] = np.nan
+        values = cr.checkpoint_values(pd.DataFrame(rows))
+        hill = values[values["descriptor"] == "hill"].set_index("scope")["value"]
+        assert np.isnan(hill["model"]) and np.isnan(hill["query"]) and hill["key"] == 1.0
+
+    def test_h2_conditions_can_differ(self):
+        shares = cr.augreg_variance_shares(_grid(0.10, 0.01, noise=0.0))
+        verdict = cr.h2_verdicts(shares).iloc[0]
+        assert verdict["ss_data_set"] == pytest.approx(56 * 0.05**2)
+        assert verdict["ss_training_length"] == pytest.approx(56 * 0.005**2)
+        assert verdict["recipe_exceeds_data"] and not verdict["length_exceeds_data"]
+
+    def test_a_missing_cell_leaves_the_other_contrast_of_the_recipe(self):
+        grid = _grid(0.05, -0.50)
+        first = grid["recipe"].iloc[0]
+        grid = grid[~((grid["recipe"] == first) & (grid["cell"] == "i21k"))]
+        n = cr.augreg_contrasts(grid).set_index("contrast")["n_recipes"]
+        assert n["C_data"] == 28 and n["C_steps"] == 27 and n["C_both"] == 27
+        assert cr.augreg_ratio(grid).iloc[0]["n_recipes"] == 27
+
+    def test_duplicate_checkpoint_in_a_cell_cannot_be_paired_silently(self):
+        grid = _grid(0.05, -0.50)
+        with pytest.raises(ValueError):
+            cr.augreg_contrasts(pd.concat([grid, grid.iloc[[0]]]))
+
+    def _fake_store(self, monkeypatch, control_archs, runs):
+        monkeypatch.setitem(rcs.ARCHITECTURES, "S/16", TINY)
+        monkeypatch.setitem(rcs.ARCHITECTURES, "B/16", TINY)
+        control = [
+            cr.LoadedRun(f"g{a}", "control", a, {}, rcs.control_singular_values(a, (1, 2)))
+            for a in control_archs
+        ]
+        store = {"control": control, "augreg": runs, "second_tier": []}
+        monkeypatch.setattr(cr, "load_collection", lambda name: list(store[name]))
+
+    def _run(self, checkpoint_id, arch, cell="i1k"):
+        rng = np.random.default_rng(abs(hash(checkpoint_id)) % 2**32)
+        values = {
+            f"b{b:02d}_{f}": np.sort(rng.random(8) + 0.1)[::-1]
+            for b in range(2)
+            for f in cr.FAMILIES
+        }
+        params = {
+            "factor_cell": cell,
+            "factor_aug": "none",
+            "factor_wd": "0.1",
+            "factor_do": "0.0",
+            "factor_recipe": "none|wd0.1|do0.0",
+        }
+        return cr.LoadedRun(checkpoint_id, "augreg", arch, params, values)
+
+    def test_architecture_without_control_is_an_error(self, monkeypatch, tmp_path):
+        self._fake_store(monkeypatch, ["S/16"], [self._run("a", "S/16"), self._run("b", "B/16")])
+        with pytest.raises(RuntimeError, match="no Gaussian control"):
+            cr.generate_report(tmp_path, None, None)
+
+    def test_unlisted_runs_are_ignored_and_counted(self, monkeypatch, tmp_path):
+        runs = [self._run("listed", "S/16"), self._run("stray", "S/16", cell="i21k")]
+        self._fake_store(monkeypatch, ["S/16"], runs)
+        listed = [
+            rcs.CheckpointSpec(
+                id="listed", collection="augreg", arch="S/16", format="augreg_npz", location="u"
+            )
+        ]
+        status = cr.generate_report(tmp_path, listed, [])
+        assert status["unlisted_runs_ignored"] == 1 and status["augreg_finished"] == 1
+        wide = pd.read_csv(tmp_path / "descriptors_per_checkpoint.csv")
+        assert list(wide["checkpoint_id"]) == ["listed"]
+
+    def test_missing_architecture_keeps_the_report_partial(self, monkeypatch, tmp_path):
+        self._fake_store(monkeypatch, ["S/16", "B/16"], [self._run("a", "S/16")])
+        listed = [
+            rcs.CheckpointSpec(
+                id=i, collection="augreg", arch=arch, format="augreg_npz", location="u"
+            )
+            for i, arch in (("a", "S/16"), ("b", "B/16"))
+        ]
+        status = cr.generate_report(tmp_path, listed, [])
+        assert not status["complete"]
+        reasons = " ".join(status["incomplete_because"])
+        assert "without a finished run" in reasons and "expected 8 and 48" in reasons

@@ -248,8 +248,13 @@ def checkpoint_values(matrices: pd.DataFrame) -> pd.DataFrame:
     """Long table: the mean of each descriptor per checkpoint, over all matrices and per family."""
     columns = [*DESCRIPTORS, "stable_rank"]
     keys = ["collection", "checkpoint_id", "arch"]
-    model = matrices.groupby(keys)[columns].mean().assign(scope="model")
-    family = matrices.groupby([*keys, "family"])[columns].mean().reset_index("family")
+
+    def strict_mean(series: pd.Series) -> float:
+        # A matrix without a value makes the mean undefined; it is never skipped.
+        return float(np.mean(series.to_numpy(dtype=float)))
+
+    model = matrices.groupby(keys)[columns].agg(strict_mean).assign(scope="model")
+    family = matrices.groupby([*keys, "family"])[columns].agg(strict_mean).reset_index("family")
     family = family.rename(columns={"family": "scope"})
     wide = pd.concat([model, family]).reset_index()
     return wide.melt(
@@ -312,10 +317,13 @@ def augreg_factors(runs: list[LoadedRun]) -> pd.DataFrame:
 
 
 def _recipe_by_cell(values: pd.DataFrame) -> pd.DataFrame:
-    """Recipes x cells for one architecture, scope and descriptor; complete recipes only."""
+    """Recipes x cells for one architecture, scope and descriptor (NaN where a cell is missing).
+
+    ``pivot`` raises if a recipe has two checkpoints in one cell, so recipes cannot be
+    paired wrongly.
+    """
     table = values.pivot(index="recipe", columns="cell", values="value")
-    table = table.reindex(columns=list(CELLS))
-    return table.dropna()
+    return table.reindex(columns=list(CELLS))
 
 
 def augreg_contrasts(values: pd.DataFrame) -> pd.DataFrame:
@@ -331,8 +339,9 @@ def augreg_contrasts(values: pd.DataFrame) -> pd.DataFrame:
             continue
         table = _recipe_by_cell(group)
         for contrast, (minuend, subtrahend) in CONTRASTS.items():
-            diff = (table[minuend] - table[subtrahend]).to_numpy()
-            low, high = paired.bootstrap_ci(diff)
+            # A contrast uses every recipe that has both of its cells.
+            diff = (table[minuend] - table[subtrahend]).dropna().to_numpy()
+            low, high, ci_method = paired.bootstrap_ci_with_method(diff)
             tested = descriptor in PRIMARY and contrast in TESTED_CONTRASTS
             rows.append(
                 {
@@ -344,6 +353,7 @@ def augreg_contrasts(values: pd.DataFrame) -> pd.DataFrame:
                     "mean_diff": float(diff.mean()) if diff.size else np.nan,
                     "ci_low": low,
                     "ci_high": high,
+                    "ci_method": ci_method,
                     "n_positive": int((diff > 0).sum()),
                     "p_signflip": paired.signflip_p(diff) if tested else np.nan,
                     "test_family": ("A1" if scope == "model" else "A2") if tested else "",
@@ -368,7 +378,7 @@ def augreg_ratio(values: pd.DataFrame) -> pd.DataFrame:
     for (arch, scope, descriptor), group in values.groupby(["arch", "scope", "descriptor"]):
         if descriptor not in PRIMARY:
             continue
-        table = _recipe_by_cell(group)
+        table = _recipe_by_cell(group).dropna()  # the ratio needs all three cells of a recipe
         c_data = (table["i21k_30"] - table["i1k"]).to_numpy()
         c_steps = (table["i21k"] - table["i21k_30"]).to_numpy()
         ratio, low, high = paired.ratio_bootstrap_ci(c_data, c_steps)
@@ -504,7 +514,7 @@ def figure_cells(
                     & (values["scope"] == "model")
                     & (values["descriptor"] == descriptor)
                 ]
-                table = _recipe_by_cell(group)
+                table = _recipe_by_cell(group).dropna()
                 x = np.arange(len(CELLS))
                 for _, line in table.iterrows():
                     ax.plot(x, line.to_numpy(), color=NEUTRAL, linewidth=0.7, zorder=2)
@@ -712,49 +722,97 @@ def figure_variance_shares(shares: pd.DataFrame, output_dir: Path) -> list[Path]
         return _save(fig, output_dir, "augreg_variance_shares")
 
 
+def _place_labels(ax: Any, points: list[tuple[float, float, str]], fontsize: float) -> None:
+    """Label points so that no label covers a marker or another label.
+
+    Each label tries four positions around its point (right or left, above or below) and
+    takes the first whose box is free; the last candidate is used if none is.
+    """
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    markers = [ax.transData.transform((x, y)) for x, y, _ in points]
+    frame = ax.get_window_extent(renderer)
+    taken: list[Any] = []
+    candidates = [(5, 4, "left"), (5, -9, "left"), (-5, 4, "right"), (-5, -9, "right")]
+    for x, y, text in sorted(points, key=lambda p: -p[1]):
+        for dx, dy, align in candidates:
+            label = ax.annotate(
+                text,
+                (x, y),
+                xytext=(dx, dy),
+                textcoords="offset points",
+                ha=align,
+                fontsize=fontsize,
+            )
+            box = label.get_window_extent(renderer).expanded(1.04, 1.15)
+            free = (
+                frame.x0 <= box.x0
+                and box.x1 <= frame.x1
+                and not any(box.overlaps(other) for other in taken)
+                and not any(box.contains(mx, my) for mx, my in markers)
+            )
+            if free or (dx, dy, align) == candidates[-1]:
+                taken.append(box)
+                break
+            label.remove()
+
+
 def figure_second_tier(wide: pd.DataFrame, output_dir: Path) -> list[Path]:
     """Second-tier checkpoints over the AugReg grid, in the plane of the two descriptors."""
     archs = sorted(wide["arch"].unique())
     with plt.rc_context(RC):
-        fig, axes = plt.subplots(1, len(archs), figsize=(4.4 * len(archs), 3.6), squeeze=False)
+        fig, axes = plt.subplots(1, len(archs), figsize=(4.6 * len(archs), 3.8), squeeze=False)
+        handles: dict[str, Any] = {}
         for col, arch in enumerate(archs):
             ax = axes[0][col]
             part = wide[wide["arch"] == arch]
             grid = part[part["collection"] == "augreg"]
             other = part[part["collection"] == "second_tier"]
-            ax.scatter(
-                grid["hill"],
-                grid["rel_stable_rank"],
-                s=14,
-                color=NEUTRAL,
-                edgecolors="white",
-                linewidths=0.5,
-                label=f"AugReg grid ({len(grid)})",
-            )
-            ax.scatter(
+            if len(grid):
+                handles["AugReg grid"] = ax.scatter(
+                    grid["hill"],
+                    grid["rel_stable_rank"],
+                    s=14,
+                    color=NEUTRAL,
+                    edgecolors="white",
+                    linewidths=0.5,
+                )
+            handles["other training methods"] = ax.scatter(
                 other["hill"],
                 other["rel_stable_rank"],
                 s=30,
                 color=BLUE,
                 edgecolors="white",
                 linewidths=0.8,
-                label="other training methods",
                 zorder=3,
             )
-            for _, point in other.iterrows():
-                ax.annotate(
-                    point["label"],
-                    (point["hill"], point["rel_stable_rank"]),
-                    xytext=(4, 3),
-                    textcoords="offset points",
-                    fontsize=6.5,
-                )
+            ax.margins(x=0.14, y=0.10)
             ax.set_xlabel(DESCRIPTOR_LABEL["hill"])
             if col == 0:
                 ax.set_ylabel(DESCRIPTOR_LABEL["rel_stable_rank"])
-                ax.legend(loc="best", fontsize=7)
-            ax.set_title(f"ViT-{arch[0]} block shapes", loc="left", fontsize=9)
-        fig.tight_layout()
+            n_grid = f", {len(grid)} of the AugReg grid" if len(grid) else ""
+            ax.set_title(
+                f"ViT-{arch[0]} block shapes: {len(other)} checkpoints{n_grid}",
+                loc="left",
+                fontsize=9,
+            )
+        fig.legend(
+            list(handles.values()),
+            list(handles),
+            loc="lower center",
+            ncol=len(handles),
+            fontsize=7,
+            frameon=False,
+        )
+        fig.tight_layout(rect=(0, 0.06, 1, 1))
+        for col, arch in enumerate(archs):
+            other = wide[(wide["arch"] == arch) & (wide["collection"] == "second_tier")]
+            points = [
+                (float(r["hill"]), float(r["rel_stable_rank"]), str(r["label"]))
+                for _, r in other.iterrows()
+            ]
+            _place_labels(axes[0][col], points, fontsize=6.5)
         return _save(fig, output_dir, "second_tier")
 
 
@@ -787,6 +845,7 @@ def _summary_markdown(
     verdicts: pd.DataFrame,
     reference: pd.DataFrame,
     exclusions: pd.DataFrame,
+    tier: pd.DataFrame | None = None,
 ) -> str:
     lines = [
         "# Track A: spectra of public checkpoints",
@@ -801,9 +860,10 @@ def _summary_markdown(
     if not status["complete"]:
         lines += [
             "",
-            "**PARTIAL: the collection is not complete. The tables below use the recipes that "
-            "have all three cells, the Holm correction counts only the tests present, and "
-            "nothing here is a result yet.**",
+            "**PARTIAL: the collection is not complete ("
+            + "; ".join(status["incomplete_because"])
+            + "). The tables below use the recipes present, the Holm correction counts only "
+            "the tests present, and nothing here is a result yet.**",
         ]
     primary = contrasts[
         (contrasts["scope"] == "model") & (contrasts["descriptor"].isin(PRIMARY))
@@ -835,6 +895,39 @@ def _summary_markdown(
             reference[reference["scope"] == "model"].drop(columns=["scope", "control_sd"]), 4
         )
     )
+    if len(contrasts) and "ci_method" in contrasts:
+        other = contrasts[~contrasts["ci_method"].isin(["BCa"])]
+        lines += [
+            "",
+            f"Intervals: BCa for {len(contrasts) - len(other)} of {len(contrasts)} contrast "
+            "rows; the others are listed with their kind in `augreg_contrasts.csv`.",
+        ]
+    if tier is not None and len(tier):
+        lines += ["", "## Second tier (descriptive, no tests)", ""]
+        columns = ["checkpoint_id", "arch", "objective", "data_set", *PRIMARY]
+        lines.append(_markdown_table(tier[[c for c in columns if c in tier.columns]]))
+        notes = tier["notes"].fillna("") if "notes" in tier else pd.Series([], dtype=str)
+        n_scaled = int(notes.str.contains("LayerScale").sum())
+        lines += [
+            "",
+            "Data, objective and recipe change together across these checkpoints, so a "
+            "difference between two of them cannot be assigned to any one of the three.",
+        ]
+        if n_scaled:
+            lines += [
+                "",
+                f"{n_scaled} of the {len(tier)} checkpoints have LayerScale (see the notes "
+                "column of `second_tier_design_matrix.csv`). The spectra here are those of the "
+                "stored matrices; in these models the map of the residual branch is the stored "
+                "output matrix times a learned scale per channel, which the stored matrix does "
+                "not include.",
+            ]
+    if status.get("unlisted_runs_ignored"):
+        lines += [
+            "",
+            f"Finished runs of checkpoints outside the inventory, ignored: "
+            f"{status['unlisted_runs_ignored']}.",
+        ]
     lines += ["", "## Checkpoints without a finished run", ""]
     lines.append(_markdown_table(exclusions) if len(exclusions) else "None.")
     return "\n".join(lines) + "\n"
@@ -873,13 +966,15 @@ def _exclusions(listed: dict[str, list[str]], finished: dict[str, set[str]]) -> 
 
 def generate_report(
     output_dir: Path,
-    augreg_listed: list[str] | None = None,
+    augreg_specs: list[Any] | None = None,
     second_tier_specs: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Rebuild every table and figure of Track A in ``output_dir``. Returns a status dict.
 
-    ``augreg_listed`` and ``second_tier_specs`` are the inventory (ids and checkpoint
-    specifications); they are used to state completeness and to list what is missing.
+    ``augreg_specs`` and ``second_tier_specs`` are the inventory (objects with ``id`` and
+    ``arch``). Where an inventory is given, only its checkpoints enter the analysis: the
+    sets are fixed (protocol, section 6), so a run of an unlisted checkpoint is ignored and
+    counted. The status says why a report is not complete.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     control_runs = load_collection("control")
@@ -887,12 +982,28 @@ def generate_report(
         raise RuntimeError("no Gaussian control logged; run `checkpoints run --set control`")
     control = control_table(control_runs)
     reference = control_reference(control)
-    augreg_runs = load_collection("augreg")
-    tier_runs = load_collection("second_tier")
-    arch_known = set(control["arch"])
-    runs = [r for r in [*augreg_runs, *tier_runs] if r.arch in arch_known]
+
+    tier_specs = {s.id: s for s in (second_tier_specs or [])}
+    listed = {
+        "augreg": [s.id for s in augreg_specs] if augreg_specs is not None else None,
+        "second_tier": list(tier_specs) if second_tier_specs is not None else None,
+    }
+    loaded = {"augreg": load_collection("augreg"), "second_tier": load_collection("second_tier")}
+    unlisted = 0
+    for collection, ids in listed.items():
+        if ids is not None:
+            kept = [r for r in loaded[collection] if r.checkpoint_id in set(ids)]
+            unlisted += len(loaded[collection]) - len(kept)
+            loaded[collection] = kept
+    augreg_runs, tier_runs = loaded["augreg"], loaded["second_tier"]
+    runs = [*augreg_runs, *tier_runs]
     if not runs:
         raise RuntimeError("no finished checkpoint runs to report")
+    without_control = sorted({r.arch for r in runs} - set(control["arch"]))
+    if without_control:
+        raise RuntimeError(
+            f"no Gaussian control for {without_control}; run `checkpoints run --set control`"
+        )
 
     matrices = matrix_table(runs, control)
     values = checkpoint_values(matrices)
@@ -902,16 +1013,12 @@ def generate_report(
     wide = wide.reset_index()
     wide.columns.name = None
 
-    tier_specs = {s.id: s for s in (second_tier_specs or [])}
-    listed = {
-        "augreg": list(augreg_listed) if augreg_listed is not None else [],
-        "second_tier": list(tier_specs),
-    }
+    listed_ids = {name: list(ids or []) for name, ids in listed.items()}
     finished = {
         "augreg": {r.checkpoint_id for r in augreg_runs},
         "second_tier": {r.checkpoint_id for r in tier_runs},
     }
-    exclusions = _exclusions(listed, finished)
+    exclusions = _exclusions(listed_ids, finished)
 
     tables: dict[str, pd.DataFrame] = {
         "control": control,
@@ -937,7 +1044,7 @@ def generate_report(
             "augreg_h2": verdicts,
             "augreg_design_matrix": augreg_design_matrix(factors, arch_of),
         }
-        if contrasts["n_recipes"].max() >= 2:
+        if len(ratio) and ratio["n_recipes"].max() >= 2:
             figures += figure_cells(grid, contrasts, reference, output_dir)
             figures += figure_families(contrasts, output_dir)
             figures += figure_tail_sensitivity(contrasts, output_dir)
@@ -952,7 +1059,14 @@ def generate_report(
         for run in tier_runs:
             spec = tier_specs.get(run.checkpoint_id)
             recipe = {k: v.value for k, v in spec.recipe.items()} if spec else {}
-            design_rows.append({"checkpoint_id": run.checkpoint_id, "arch": run.arch, **recipe})
+            design_rows.append(
+                {
+                    "checkpoint_id": run.checkpoint_id,
+                    "arch": run.arch,
+                    **recipe,
+                    "notes": getattr(spec, "notes", ""),
+                }
+            )
         tables["second_tier_design_matrix"] = pd.DataFrame(design_rows).merge(
             wide[["checkpoint_id", *PRIMARY]], on="checkpoint_id"
         )
@@ -962,30 +1076,63 @@ def generate_report(
 
     # Completeness is judged on the primary descriptors: a secondary one can be undefined
     # for a shape (a fixed tail count above the number of singular values).
+    listed_archs = sorted({s.arch for s in (augreg_specs or [])})
     primary_rows = (
         contrasts[contrasts["descriptor"].isin(PRIMARY)] if len(contrasts) else contrasts
     )
     n_complete = int(primary_rows["n_recipes"].min()) if len(primary_rows) else 0
-    archs = sorted({r.arch for r in augreg_runs})
+    n_a1 = n_a2 = 0
+    if len(contrasts):
+        finite = contrasts["p_signflip"].notna()
+        n_a1 = int((finite & (contrasts["test_family"] == "A1")).sum())
+        n_a2 = int((finite & (contrasts["test_family"] == "A2")).sum())
+    # Per architecture: 2 contrasts x 2 primary descriptors, on model means (A1) and on six
+    # matrix families (A2); 2 descriptors x 2 sub-designs for the variance shares.
+    expected_a1 = 4 * len(listed_archs)
+    expected_a2 = 4 * len(FAMILIES) * len(listed_archs)
+    reasons = []
+    if not listed_ids["augreg"]:
+        reasons.append("no AugReg inventory given")
+    for collection, ids in listed_ids.items():
+        missing = len(set(ids) - finished[collection])
+        if missing:
+            reasons.append(f"{missing} listed {collection} checkpoint(s) without a finished run")
+    if n_complete != N_RECIPES:
+        reasons.append(f"a primary contrast has {n_complete} of {N_RECIPES} recipes")
+    if (n_a1, n_a2) != (expected_a1, expected_a2):
+        reasons.append(
+            f"families A1 and A2 hold {n_a1} and {n_a2} p-values, "
+            f"expected {expected_a1} and {expected_a2}"
+        )
+    if len(shares) != 4 * len(listed_archs) or not bool(shares["balanced"].all()):
+        reasons.append("a variance-share sub-design is missing or not balanced")
     status = {
-        "augreg_listed": len(listed["augreg"]),
+        "augreg_listed": len(listed_ids["augreg"]),
         "augreg_finished": len(finished["augreg"]),
-        "second_tier_listed": len(listed["second_tier"]),
+        "second_tier_listed": len(listed_ids["second_tier"]),
         "second_tier_finished": len(finished["second_tier"]),
-        "architectures": archs,
+        "unlisted_runs_ignored": unlisted,
+        "architectures": listed_archs,
         "complete_recipes_min": n_complete,
-        "complete": bool(
-            listed["augreg"]
-            and set(listed["augreg"]) <= finished["augreg"]
-            and set(listed["second_tier"]) <= finished["second_tier"]
-            and n_complete == N_RECIPES
-        ),
+        "p_values_a1": n_a1,
+        "p_values_a2": n_a2,
+        "complete": not reasons,
+        "incomplete_because": reasons,
         "figures": [p.name for p in figures],
         "tables": [f"{name}.csv" for name in tables],
     }
     (output_dir / "status.json").write_text(json.dumps(status, indent=2))
     (output_dir / "summary.md").write_text(
-        _summary_markdown(status, contrasts, ratio, shares, verdicts, reference, exclusions)
+        _summary_markdown(
+            status,
+            contrasts,
+            ratio,
+            shares,
+            verdicts,
+            reference,
+            exclusions,
+            tables.get("second_tier_design_matrix"),
+        )
     )
     logger.info(
         f"Track A report: {len(tables)} tables, {len(figures)} figure files in {output_dir}"

@@ -29,7 +29,9 @@ The protocol of the analysis is ``docs/PROTOCOL_LARGE_VIT.md``.
 
 from __future__ import annotations
 
+import base64
 import csv
+import hashlib
 import json
 import platform
 import re
@@ -38,6 +40,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
@@ -189,11 +192,14 @@ def build_augreg_specs(index_path: Path, archs: tuple[str, ...]) -> list[Checkpo
         rows = [r for r in unique.values() if r["name"] == arch]
         cells = Counter(r["ds"] for r in rows)
         recipes = Counter((r["aug"], r["wd"], r["do"], r["sd"]) for r in rows)
+        pairs = Counter((r["aug"], r["wd"], r["do"], r["ds"]) for r in rows)
         balanced = (
             len(rows) == AUGREG_GRID_SIZE
             and set(cells) == set(AUGREG_CELLS)
             and len(set(cells.values())) == 1
             and set(recipes.values()) == {len(AUGREG_CELLS)}
+            and set(pairs.values()) == {1}  # one checkpoint per recipe and cell
+            and all(r["do"] == r["sd"] for r in rows)  # dropout and stochastic depth are tied
         )
         if not balanced:
             raise ValueError(
@@ -261,46 +267,106 @@ def write_inventory(specs: list[CheckpointSpec], path: Path) -> None:
 # =============================================================================
 
 
-def download(url: str, dest: Path, retries: int = 40, timeout: float = 60.0) -> None:
+def _remote_size_and_md5(url: str, opener: Any, timeout: float) -> tuple[int | None, str | None]:
+    """Size and base64 MD5 of the remote object, from a HEAD request.
+
+    Google Cloud Storage sends the MD5 in ``x-goog-hash``; other servers may send neither.
+    """
+    request = urllib.request.Request(url, method="HEAD")
+    with opener(request, timeout=timeout) as response:
+        length = response.headers.get("Content-Length")
+        md5 = None
+        for header in response.headers.get_all("x-goog-hash") or []:
+            for item in header.split(","):
+                if item.strip().startswith("md5="):
+                    md5 = item.strip()[len("md5=") :]
+    return (int(length) if length else None), md5
+
+
+def _md5_base64(path: Path) -> str:
+    digest = hashlib.md5(usedforsecurity=False)  # transfer checksum, as the server sends it
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return base64.b64encode(digest.digest()).decode("ascii")
+
+
+def verify_file(
+    url: str, path: Path, opener: Any = urllib.request.urlopen, timeout: float = 60.0
+) -> str | None:
+    """Compare a local file with the remote object. ``None`` if they agree, else the reason."""
+    total, md5 = _remote_size_and_md5(url, opener, timeout)
+    if total is None:
+        return "the server reports no size"
+    size = path.stat().st_size
+    if size != total:
+        return f"size {size}, remote {total}"
+    if md5 is not None and _md5_base64(path) != md5:
+        return "MD5 differs from the remote object"
+    return None
+
+
+def download(
+    url: str,
+    dest: Path,
+    retries: int = 40,
+    timeout: float = 60.0,
+    opener: Any = urllib.request.urlopen,
+    pause: float = 2.0,
+) -> None:
     """Download ``url`` to ``dest``, resuming a partial file after an interruption.
 
-    The file is written to ``dest`` + ``.part`` and renamed once its size equals the size the
-    server reports. A dropped or stalled connection is retried with a ``Range`` request from
-    the last byte received.
+    The size of the remote object (and its MD5, where the server sends one) is read first.
+    The file is written to ``dest`` + ``.part``, a dropped or stalled connection is retried
+    with a ``Range`` request from the last byte received, and the part becomes ``dest`` only
+    when its size equals the remote size and its MD5 matches. A part that is longer than the
+    remote object, or fails the checksum, is discarded and fetched again. A server that
+    reports no size is refused: completeness could not be checked.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     if url.startswith("file://"):
-        shutil.copyfile(urllib.request.url2pathname(url[len("file://") :]), dest)
+        shutil.copyfile(urllib.request.url2pathname(url[len("file://") :]), part)
+        part.replace(dest)
         return
     if not url.startswith("https://"):
         raise ValueError(f"only https and file URLs are downloaded, got {url!r}")
     last_error: Exception | None = None
+    total: int | None = None
+    md5: str | None = None
     for attempt in range(retries):
-        have = part.stat().st_size if part.exists() else 0
-        request = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
         try:
-            # The scheme is https: checked above.
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
-                if have and response.status != 206:  # server ignored the range: start over
-                    have = 0
-                    part.unlink(missing_ok=True)
-                remaining = int(response.headers.get("Content-Length", 0))
-                total = have + remaining
-                with part.open("ab" if have else "wb") as handle:
-                    shutil.copyfileobj(response, handle, length=1 << 20)
-            if not total or part.stat().st_size == total:
-                part.replace(dest)
-                return
-            last_error = OSError(f"incomplete: {part.stat().st_size} of {total} bytes")
-        except urllib.error.HTTPError as err:
-            if err.code == 416 and have:  # range not satisfiable: the part is the whole file
-                part.replace(dest)
-                return
-            last_error = err
+            if total is None:
+                # The scheme is https: checked above.
+                total, md5 = _remote_size_and_md5(url, opener, timeout)
+                if total is None:
+                    raise ValueError(f"{url} reports no size; the download cannot be checked")
+            have = part.stat().st_size if part.exists() else 0
+            if have > total:
+                part.unlink()
+                have = 0
+            if have < total:
+                headers = {"Range": f"bytes={have}-"} if have else {}
+                request = urllib.request.Request(url, headers=headers)
+                with opener(request, timeout=timeout) as response:  # nosec B310
+                    if have and response.status != 206:  # the range was ignored: start over
+                        have = 0
+                    with part.open("ab" if have else "wb") as handle:
+                        shutil.copyfileobj(response, handle, length=1 << 20)
+            size = part.stat().st_size
+            if size == total:
+                if md5 is None or _md5_base64(part) == md5:
+                    part.replace(dest)
+                    return
+                part.unlink()
+                last_error = OSError("MD5 of the downloaded file differs from the remote object")
+            else:
+                last_error = OSError(f"incomplete: {size} of {total} bytes")
+        except ValueError:
+            raise
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as err:
             last_error = err
-        wait = min(60.0, 2.0 * (attempt + 1))
+        wait = min(60.0, pause * (attempt + 1))
         logger.warning(f"download interrupted ({last_error}); retrying in {wait:.0f}s")
         time.sleep(wait)
     raise OSError(f"could not download {url}: {last_error}")
@@ -553,6 +619,9 @@ def process_checkpoint(
         except Exception as err:
             # Kept on the failed run so the report can list the exclusion with its reason.
             mlflow.set_tag("failure_reason", f"{type(err).__name__}: {err}"[:500])
+            if isinstance(err, zipfile.BadZipFile | EOFError) and spec.format == "augreg_npz":
+                # A damaged local copy, not a property of the checkpoint: fetch it again.
+                (checkpoint_dir / "augreg" / f"{spec.id}.npz").unlink(missing_ok=True)
             raise
         mlflow.log_params(
             {"file_sha256": file_sha256(path), "file_bytes": str(path.stat().st_size)}
@@ -740,6 +809,29 @@ def run_command(
         raise typer.Exit(code=1)
 
 
+@app.command("verify")
+def verify_command(
+    archs: str = typer.Option("S/16,B/16", "--archs"),
+    checkpoint_dir: Path = typer.Option(CHECKPOINT_DIR, "--checkpoint-dir"),
+    second_tier: Path = typer.Option(SECOND_TIER_YAML, "--second-tier"),
+) -> None:
+    """Compare every local AugReg file with the remote object (size and MD5)."""
+    specs = collect_specs("augreg", _parse_archs(archs), checkpoint_dir, second_tier)
+    checked, bad = 0, []
+    for spec in specs:
+        path = checkpoint_dir / "augreg" / f"{spec.id}.npz"
+        if not path.exists():
+            continue
+        reason = verify_file(spec.location, path)
+        checked += 1
+        if reason:
+            bad.append((spec.id, reason))
+            typer.echo(f"MISMATCH {spec.id}: {reason}")
+    typer.echo(f"{checked} local files checked, {len(bad)} differ from the remote object")
+    if bad:
+        raise typer.Exit(code=1)
+
+
 @app.command("report")
 def report_command(
     output: Path = typer.Option(
@@ -762,16 +854,16 @@ def report_command(
         else []
     )
     write_inventory([*augreg, *tier], output / "inventory.csv")
-    status = generate_report(output, [s.id for s in augreg], tier)
+    status = generate_report(output, augreg, tier)
     typer.echo(
         f"AugReg {status['augreg_finished']}/{status['augreg_listed']}, second tier "
         f"{status['second_tier_finished']}/{status['second_tier_listed']}; "
         f"{len(status['tables'])} tables and {len(status['figures'])} figure files in {output}"
     )
     if not status["complete"]:
-        typer.echo(
-            "PARTIAL: the collection is not complete; nothing in this report is a result yet"
-        )
+        typer.echo("PARTIAL, nothing in this report is a result yet:")
+        for reason in status["incomplete_because"]:
+            typer.echo(f"  - {reason}")
 
 
 if __name__ == "__main__":

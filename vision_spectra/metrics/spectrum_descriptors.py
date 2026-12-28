@@ -9,6 +9,12 @@ descriptor, at every tail fraction, from them. The functions here repeat the def
 
 (``tests/test_checkpoint_spectra.py`` checks this). ``spectral.py`` itself is not changed.
 
+The equality holds for float64 matrices and the default arguments, and for an explicit tail
+count ``k`` between 2 and the number of positive eigenvalues. Outside that range
+``hill_alpha_sv`` returns ``nan``, where ``spectral.power_law_alpha_hill`` silently uses a
+different count (all eigenvalues for ``k > n``). The entropy agrees to the last bit only
+without zero singular values (they add exact zeros to the sum in a different order).
+
 Two different quantities, as everywhere in this repository:
 
 * ``hill_alpha_sv`` is the Hill tail index of the eigenvalue density (``pl_alpha_hill``).
