@@ -85,7 +85,7 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
   rules are in `docs/STAGE0_PLAN_LARGE_VIT.md`.
 - `tests/` — `test_data.py`, `test_losses.py`, `test_metrics.py`, `test_training.py`,
   `test_spectral_study.py`, `test_lora_adaptation.py`, `test_paired.py`, `test_checkpoint_spectra.py`,
-  `test_checkpoint_report.py`, `test_version.py` (plain pytest, **198 tests**; get the live count with
+  `test_checkpoint_report.py`, `test_version.py` (plain pytest, **234 tests**; get the live count with
   `poetry run pytest --collect-only -q`).
 
 ## How to run
@@ -105,6 +105,7 @@ vision-spectra figures all                            # MLflow -> figures/tables
 vision-spectra checkpoints run --set control          # Gaussian reference spectra (Track A)
 vision-spectra checkpoints run --set augreg           # 168 AugReg checkpoints, one at a time, resumable (about 42 GB)
 vision-spectra checkpoints run --set second_tier      # the list in configs/large_vit/second_tier.yaml
+vision-spectra checkpoints verify                     # local AugReg files against the bucket (size and MD5)
 vision-spectra checkpoints report                     # every Track A table and figure -> references/figures/large_vit/track_a
 vision-spectra experiments run --losses cross_entropy focal   # loss comparison
 ```
@@ -184,7 +185,9 @@ No Makefile. Tooling is invoked directly:
     of `metrics/spectral.py`, of existing cells or of existing figures. (b) The descriptors in
     `spectrum_descriptors.py` repeat the definitions of `spectral.py` on stored singular
     values; `tests/test_checkpoint_spectra.py::TestDescriptorParity` holds the two together,
-    so a change to one side must be made on both or not at all. `hill*` is the Hill tail
+    so a change to one side must be made on both or not at all (the equality covers float64
+    input and a tail count between 2 and the number of positive eigenvalues; outside it
+    `hill_alpha_sv` returns NaN). `hill*` is the Hill tail
     index, `rank_decay_slope` is `alpha_exponent`; they stay under separate names. (c) Runs
     live in `checkpoints_*` experiments, apart from `spectral_*`, so the figure readers of
     the training study never see them. A run is skipped when a FINISHED run has the same
@@ -196,8 +199,12 @@ No Makefile. Tooling is invoked directly:
     AugReg recipes are matched settings, not seeds; the analysis (contrasts, ratio, variance
     shares, Holm families A1 = 8 and A2 = 48 p-values) is frozen in
     `docs/PROTOCOL_LARGE_VIT.md`, and any change to it goes under "Deviations" there with a
-    date. (f) `report` prints PARTIAL until all listed checkpoints have a finished run;
-    nothing from a partial report is a result. (g) No number in a table or in the text is
+    date. (f) `report` prints PARTIAL, with the reasons, until all listed checkpoints have a
+    finished run, every primary contrast has 28 recipes, families A1 and A2 hold 8 and 48
+    p-values and the four sub-designs are balanced; nothing from a partial report is a
+    result. Only listed checkpoints enter the analysis, a mean over matrices is NaN if one
+    matrix has no value, and an architecture without a Gaussian control is an error.
+    A download becomes a file only when its size and MD5 match the remote object. (g) No number in a table or in the text is
     typed by hand: `summary.md` is written from the same tables.
 
 ## Dev workflow
