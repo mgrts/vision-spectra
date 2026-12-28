@@ -1,0 +1,155 @@
+# Protocol: weight spectra of ViT-S and ViT-B
+
+This file fixes the analysis before results exist. The Track A part is frozen by the commit
+that adds this file, which precedes the first spectrum computed on a public checkpoint.
+The Track B part is a draft and is frozen in Stage 2, before the main runs. Later changes
+are logged in the dated "Deviations" section at the end and never made silently.
+
+Design and sources: `docs/STAGE0_PLAN_LARGE_VIT.md`.
+
+## 1. Hypotheses
+
+- **H1.** For ViT-S under AdamW, two data sets trained for equal steps differ less in tail
+  index and relative stable rank than one data set trained for two different step budgets.
+- **H2.** Across public checkpoints, recipe variables explain more variance in spectral
+  descriptors than the training data set does.
+- **H3.** The number of singular directions needed for accuracy depends on the data set even
+  where the spectra match.
+
+Track A addresses H2, and H1 in observational form (Adam, not AdamW, on the AugReg grid).
+H3 needs trained models with their data and is addressed by Track B only.
+
+## 2. Descriptors
+
+Computed in double precision from the singular values of each matrix. Six matrix families
+per block: query, key, value (split from the fused matrix where it is stored fused),
+attention output, and the two MLP matrices.
+
+Primary:
+
+- **P1, Hill tail index** (`pl_alpha_hill`): on the `k = max(5, floor(0.1 r))` largest
+  squared singular values, `r` the number of singular values. Same definition as in the
+  published article.
+- **P2, relative stable rank**: stable rank divided by the mean stable rank of untrained
+  Gaussian matrices of the same shape (section 4), minus one. The published article divides
+  by the model's own initial value; public checkpoints do not come with it.
+
+Both are reported as the model mean over all blocks and families, and per family.
+
+Secondary, reported under their own names and never mixed with the primary ones:
+
+- rank-decay slope (`alpha_exponent`, ranks 10 % to 60 %);
+- spectral entropy divided by `log r`;
+- Hill index at tail fractions 5 % and 20 %, and at fixed counts `k` = 5, 10, 19, 38.
+
+Rules:
+
+- Only matrices of equal shape are compared. ViT-S and ViT-B are analysed separately and no
+  statement compares tail indices across the two.
+- The fixed band [2, 6] from the heavy-tailed self-regularisation literature is not used to
+  classify any matrix or model.
+- The maximum-likelihood tail fit of the article is not part of Track A. If it is added
+  later, it is recorded under Deviations.
+
+## 3. Track A, part 1: the AugReg grid
+
+### 3.1 Units
+
+All pre-trained checkpoints listed in `gs://vit_models/augreg/index.csv` for the
+architectures S/16 and B/16: 84 each, a balanced grid of 3 (data and length) x 7
+(augmentation) x 2 (weight decay) x 2 (dropout and stochastic depth). A recipe is one
+combination of augmentation, weight decay and dropout; there are 28. One checkpoint exists
+per cell, so the 28 recipes are the replicates. They are matched settings, not random seeds,
+and every interval below describes this grid, not a population of training runs.
+
+### 3.2 Contrasts
+
+For each architecture, each primary descriptor and each recipe:
+
+- `C_data` = value(ImageNet-21k x 30 epochs) - value(ImageNet-1k x 300 epochs). About equal
+  optimiser steps, different data. The two cells also differ tenfold in the number of passes
+  over each image.
+- `C_steps` = value(ImageNet-21k x 300 epochs) - value(ImageNet-21k x 30 epochs). Same data,
+  ten times the steps.
+- `C_both` = value(ImageNet-21k x 300 epochs) - value(ImageNet-1k x 300 epochs). Data and
+  steps both differ; reported, not interpreted.
+
+For each contrast: the mean paired difference over the 28 recipes, a BCa bootstrap 95 %
+interval (10,000 resamples, fixed seed) and the exact two-sided sign-flip p-value.
+
+H1 in observational form is judged by the ratio `R = |mean C_data| / |mean C_steps|`, with
+a percentile bootstrap 95 % interval obtained by resampling recipes (both contrasts of a
+recipe are resampled together). It is supported for a descriptor and architecture if the
+upper end of the interval is below 1. The data effect is called small if the upper end is
+below 0.25. The number of recipes with `|C_data| < |C_steps|` is reported alongside.
+
+### 3.3 Variance shares for H2
+
+Two balanced sub-designs of 56 checkpoints per architecture, main effects only:
+
+- data sub-design: {ImageNet-1k x 300, ImageNet-21k x 30} x augmentation x weight decay x
+  dropout;
+- steps sub-design: {ImageNet-21k x 30, ImageNet-21k x 300} x augmentation x weight decay x
+  dropout.
+
+For each, the sum of squares of every factor and its share of the total. Augmentation,
+weight decay, dropout and training length count as recipe variables; the data set counts as
+data. H2 is supported on this grid for a descriptor and architecture if, in the data
+sub-design, the summed sum of squares of augmentation, weight decay and dropout exceeds that
+of the data set, and the sum of squares of training length in the steps sub-design exceeds
+that of the data set in the data sub-design. The two conditions are reported separately.
+No p-values are attached to the shares.
+
+### 3.4 Multiplicity
+
+- Family A1: `C_data` and `C_steps` for 2 architectures x 2 primary descriptors, model
+  means. Eight p-values, Holm-corrected.
+- Family A2: the same contrasts per matrix family (six families). 48 p-values, Holm-corrected, reported as
+  secondary.
+
+`C_both` and all secondary descriptors are reported with intervals and without p-values.
+
+## 4. Untrained control
+
+For every matrix shape analysed, ten Gaussian matrices with independent standard normal
+entries (seeds 20261229 to 20261238). The control gives the value each estimator returns on
+a spectrum without structure, at every tail fraction used. Tail index and relative stable
+rank do not depend on the scale of the entries.
+
+## 5. Track A, part 2: checkpoints across families
+
+A fixed list of ViT-S and ViT-B checkpoints from other training methods, in
+`configs/large_vit/second_tier.yaml`, with steps, batch size, learning rate, weight decay,
+optimiser, data set, resolution and patch size, each with a source, empty where not
+published. The list is committed before the spectra of these checkpoints are computed.
+
+This part is descriptive. Data, objective and recipe are confounded across families, so
+there are no tests, no intervals across checkpoints and no causal wording. The design matrix
+is shown and what it cannot separate is stated.
+
+## 6. Exclusions and stopping
+
+- The sets are fixed: all 168 AugReg checkpoints and the committed second-tier list.
+- A checkpoint is excluded only if its file cannot be obtained or read, or its block
+  matrices do not have the shapes of the architecture. Every exclusion is listed with its
+  reason. No checkpoint is excluded because of its spectrum.
+- Nothing is added or removed after results are seen without an entry under Deviations.
+
+## 7. Reporting
+
+- Null and negative results are reported with the same prominence as positive ones.
+- Every table and figure is rebuilt from the logged runs by one command; no number is typed
+  by hand.
+- The spectra are computed on CPU in double precision. Results on Apple Silicon are not
+  claimed to be bit-reproducible on other hardware.
+
+## 8. Track B (draft, frozen in Stage 2)
+
+Cells, statistics, margins and families as proposed in section 4 of
+`docs/STAGE0_PLAN_LARGE_VIT.md`. Replicates are paired by seed. Hyperparameters are fixed in
+advance and identical for both data sets; validation data only is used before the
+configuration is frozen, and the test set is opened once after that.
+
+## Deviations
+
+None so far.
