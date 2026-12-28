@@ -152,4 +152,28 @@ configuration is frozen, and the test set is opened once after that.
 
 ## Deviations
 
-None so far.
+### 29 December 2026: clarifications after a code review, before the collection was complete
+
+Made when 4 of the 168 AugReg checkpoints had been processed and no contrast could yet be
+computed. None changes a definition in sections 2 to 4.
+
+1. Missing cells (section 3.2, on which the text was silent). A contrast uses every recipe
+   that has both of its cells; the ratio `R` uses the recipes that have all three. With the
+   full collection both are the 28 recipes. If a file has to be excluded under section 6,
+   the number of recipes behind each row is in the table.
+2. Ties in the sign-flip test. A sign pattern counts as at least as extreme as the observed
+   one within `1e-9 * sum(|d|)`. The code first used `1e-9` relative to the observed sum,
+   which fails when that sum is zero (true p-value 1). The two rules agree otherwise.
+3. Ratio bootstrap. A resample whose mean `C_steps` is exactly zero counts as an infinite
+   ratio (it was dropped before), and the interval ends are order statistics, the upper one
+   rounded up. This can only widen the interval.
+4. Means over matrices. The model mean and the family means are defined only if every
+   matrix has a value; a missing value is not skipped. A report is marked complete only with
+   all listed checkpoints, 28 recipes in every primary contrast, 8 and 48 p-values in
+   families A1 and A2 and balanced sub-designs. Runs of checkpoints outside the inventory
+   are ignored and counted.
+5. Second tier. OpenAI CLIP and EVA-02 were left out of the list before it was committed
+   (no file in the layout the extraction reads; reasons under `not_included` in the YAML).
+   Six listed checkpoints (DeiT III, DINOv2) have LayerScale: their spectra are those of the
+   stored matrices, without the learned scale per channel that follows the output
+   projection and the second MLP layer. This is stated wherever they are shown.
