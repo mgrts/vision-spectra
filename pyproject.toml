@@ -15,7 +15,7 @@ timm = "^1.0"
 torchmetrics = "^1.6"
 numpy = ">=1.26.0,<3.0"
 pandas = "^2.0"
-scipy = "^1.10"
+scipy = "^1.15"  # stats.bootstrap(rng=...) in metrics/paired.py
 scikit-learn = "^1.0"
 matplotlib = "^3.7"
 seaborn = "^0.13"
