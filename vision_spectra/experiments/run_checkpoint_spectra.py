@@ -155,8 +155,10 @@ def _augreg_recipe(row: dict[str, str]) -> dict[str, SourcedValue]:
         "data_set": SourcedValue(value=data_set, source=index),
         "epochs": SourcedValue(value=str(int(float(row["epochs"]))), source=index),
         "steps": SourcedValue(
-            note="not published; about 95k for 30 epochs of ImageNet-21k and for 300 of "
-            "ImageNet-1k if the sets hold the 13M and 1.3M images the paper states"
+            note="not published. At batch 4096, 300 epochs of ImageNet-1k (1.3M images, "
+            "paper section 3.1) are about 95k steps; 30 epochs of ImageNet-21k are about 95k "
+            "with the 13M images of section 4.3 and about 103k with the 'approximately 14 "
+            "million' of section 3.1. The paper calls the two the same compute budget"
         ),
         "learning_rate": SourcedValue(value=row["lr"], source=index, note="peak"),
         "weight_decay": SourcedValue(
