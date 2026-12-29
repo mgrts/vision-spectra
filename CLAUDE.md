@@ -83,9 +83,30 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
   mgrts/skewed-sequences); `analysis/checkpoint_report.py` rebuilds every Track A table and
   figure. The analysis is frozen in `docs/PROTOCOL_LARGE_VIT.md`; the plan and the stage
   rules are in `docs/STAGE0_PLAN_LARGE_VIT.md`.
+- **Large-ViT study, Track B (controlled training at 224 px; prepared Dec 2026, no main run
+  yet).** The cells are `ScenarioConfig` entries of the sets `largevit` (14 cells, 74 runs:
+  `s16_{path,oct}_{s,quarter,4s,lrhalf,lrdouble,sgd}`, `b16_{path,oct}_s`) and
+  `largevit-pilot`, built by `build_largevit_configs` / `build_largevit_pilot_configs` in
+  `run_spectral_analysis.py`. They are STEP-based (`ScenarioConfig.total_steps`,
+  `warmup_steps`, `log_steps`, `timm_model`, `image_size`, `patch_size`, `precision`,
+  `group`; the defaults are the 28-px study) and have their own runner,
+  `experiments/run_largevit.py` = the `largevit` sub-app (`cells` / `prepare-data` / `time` /
+  `run` / `truncate` / `report`): timm `vit_small_patch16_224` / `vit_base_patch16_224`
+  without pre-trained weights, per-step warm-up and cosine, AdamW or SGD from
+  `build_optimizer`, spectra of the 72 block matrices stored as float64 singular values at
+  a fixed grid of optimiser steps, MLflow experiments `largevit_{cell}` and
+  `largevit_truncation`. `data/medmnist_large.py` turns the MedMNIST+ 224-px archives into
+  memory-mapped arrays (MD5 checked) and defines the batch order as a function of
+  (seed, step); `data/batch_augment.py` augments whole batches on the device with
+  parameters drawn from a CPU generator seeded by (seed, step);
+  `metrics/split_truncation.py` is probe B5 (rank truncation per matrix family, fused QKV
+  split, one SVD per matrix); `analysis/largevit_report.py` rebuilds every Track B table
+  and figure. The analysis is section 8 of `docs/PROTOCOL_LARGE_VIT.md`; the steps on a
+  rented GPU are in `docs/TRACK_B_RUNBOOK.md`.
 - `tests/` — `test_data.py`, `test_losses.py`, `test_metrics.py`, `test_training.py`,
   `test_spectral_study.py`, `test_lora_adaptation.py`, `test_paired.py`, `test_checkpoint_spectra.py`,
-  `test_checkpoint_report.py`, `test_version.py` (plain pytest, **236 tests**; get the live count with
+  `test_checkpoint_report.py`, `test_largevit.py`, `test_split_truncation.py`,
+  `test_largevit_report.py` (helpers in `largevit_helpers.py`), `test_version.py` (plain pytest, **309 tests**; get the live count with
   `poetry run pytest --collect-only -q`).
 
 ## How to run
@@ -107,6 +128,12 @@ vision-spectra checkpoints run --set augreg           # 168 AugReg checkpoints, 
 vision-spectra checkpoints run --set second_tier      # the list in configs/large_vit/second_tier.yaml
 vision-spectra checkpoints verify                     # local AugReg files against the bucket (size and MD5)
 vision-spectra checkpoints report                     # every Track A table and figure -> references/figures/large_vit/track_a
+vision-spectra largevit prepare-data                  # MedMNIST+ at 224 px: download, MD5, memory-mappable arrays (about 38 GB)
+vision-spectra largevit time --steps 300              # throughput on this machine and the projected time of the main set
+vision-spectra largevit run --set largevit-pilot      # six 2,000-step runs, seed 7, validation only
+vision-spectra largevit run --set largevit            # the 74 runs of Track B (rented GPU; resumable, finished runs skipped)
+vision-spectra largevit truncate                      # probe B5 on the final models of B1 and B6
+vision-spectra largevit report                        # every Track B table and figure -> references/figures/large_vit/track_b
 vision-spectra experiments run --losses cross_entropy focal   # loss comparison
 ```
 
@@ -210,6 +237,42 @@ No Makefile. Tooling is invoked directly:
     matrix has no value, and an architecture without a Gaussian control is an error.
     A download becomes a file only when its size and MD5 match the remote object. (g) No number in a table or in the text is
     typed by hand: `summary.md` is written from the same tables.
+
+11. **Track B contract (step-based runs at 224 px).** (a) A cell with `total_steps` is run
+    only by `largevit run`; `run_scenario_experiment` and `spectral run-study` refuse it,
+    and no existing cell changes: every new `ScenarioConfig` field has the old behaviour as
+    its default. Runs live in `largevit_*` experiments, which the readers of `spectral_*`
+    and `checkpoints_*` never open. (b) Pairing is the design: within a seed every cell has
+    the same initial weights outside the classifier (`create_model` builds the backbone
+    with `num_classes=0` under the seed and draws the classifier from its own generator),
+    the same training positions per step (`batch_positions(seed, step, ...)` over a subset
+    of one common size, 89,996), the same augmentation parameters per step and the same
+    device-RNG seed per step (`torch.manual_seed(step_seed(seed, step))` before every
+    update). A change that makes any of these depend on the data set, on the number of
+    loader workers or on whether the run was resumed breaks the paired statistics without
+    failing a test of shapes. (c) A run is identified by `config_hash(run_config(...))`; a
+    FINISHED run with that hash is skipped, a run tagged `exclusion=diverged` is not
+    repeated, an interrupted run continues from `runs/largevit/.../resume.pt` in the same
+    MLflow run (the resume file is written before anything is logged, holds the last
+    validation result and the device, and a run is never continued on another kind of
+    device or in another store). The readers (`latest_finished_runs`, the report, the
+    probe) take a finished run for a cell only if `matches_design` rebuilds its hash from
+    the present cell, so a run of an older recipe under the same name is never analysed.
+    The hash covers the augmentation constants and the Adam betas and leaves out the label
+    `group`. Adding a field to `run_config` or bumping `RUNNER_VERSION` makes every run
+    start again. (d) The descriptors are measured on the model after the LAST step (no
+    best-checkpoint selection); P2 in Track B is the relative change of the stable rank
+    against step 0 of the same run, the Gaussian-control version is secondary; `hill` and
+    `rank_decay_slope` stay separate names. (e) The test split is read once, by the last
+    step of a run of the set `largevit` (`run_cell` derives this from `study_set`; a test
+    accuracy already logged is not measured again after a stop); the pilot, `time` and
+    `truncate` read training and validation data only, and labels are loaded per split on
+    first use. (f) The design, contrasts, margins and the Holm families
+    B-H1 (4 p-values), B-LR (8), B-OPT (4) and B-H3 (7) are section 8 of the protocol;
+    `report` prints PARTIAL with its reasons until all 74 runs are finished or excluded.
+    With five seeds the exact sign-flip p-value cannot be below 0.0625, so B-LR and B-OPT
+    are read from their intervals. (g) Mixed precision exists for CUDA only and is chosen
+    in `LARGEVIT_PRECISION` before the freeze, never per run.
 
 ## Dev workflow
 
