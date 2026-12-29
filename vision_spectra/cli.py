@@ -24,6 +24,7 @@ from vision_spectra.experiments.run_checkpoint_spectra import app as checkpoints
 from vision_spectra.experiments.run_classification_experiments import (
     app as experiments_app,
 )
+from vision_spectra.experiments.run_largevit import app as largevit_app
 from vision_spectra.experiments.run_lora_adaptation import app as lora_app
 from vision_spectra.experiments.run_spectral_analysis import app as spectral_app
 from vision_spectra.experiments.run_synthetic_experiments import app as synthetic_app
@@ -49,6 +50,7 @@ app.add_typer(synthetic_app, name="synthetic")
 app.add_typer(lora_app, name="lora")
 # Large-ViT study, Track A: weight spectra of public checkpoints (no training).
 app.add_typer(checkpoints_app, name="checkpoints")
+app.add_typer(largevit_app, name="largevit")
 
 
 # =============================================================================
