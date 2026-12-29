@@ -162,6 +162,17 @@ class ScenarioConfig:
     log_update_norm: bool = False  # per-step ‖∇L‖ (pre-clip) and ‖ΔW‖ over all parameters
     update_log_every: int = 20  # log the update-norm metrics every N optimizer steps
     scheduler: str = "cosine"  # "cosine" (the study recipe) or "none" (constant LR after warm-up)
+    # --- large-ViT study (Dec 2026; docs/PROTOCOL_LARGE_VIT.md, section 8). The defaults are
+    # the 28-pixel study; a cell with ``total_steps`` is step-based and is run by
+    # ``vision-spectra largevit run`` (experiments/run_largevit.py), never by the epoch loop.
+    timm_model: str = ""  # "" = the parameterised 28-pixel builder, else a timm model name
+    image_size: int = 28
+    patch_size: int = 4
+    total_steps: int | None = None  # optimiser steps of a step-based cell
+    warmup_steps: int = 0  # linear warm-up, in optimiser steps (step-based cells)
+    log_steps: tuple[int, ...] = ()  # optimiser steps at which the spectra are stored
+    precision: str = "fp32"  # "fp32" or "amp" (mixed precision, CUDA only)
+    group: str = ""  # block of the design the cell belongs to ("B1" ... "B6", "pilot")
 
     def __post_init__(self) -> None:
         if self.optimizer not in ("adamw", "sgd"):
@@ -171,6 +182,10 @@ class ScenarioConfig:
         if self.scheduler not in ("cosine", "none"):
             raise ValueError(
                 f"ScenarioConfig.scheduler must be 'cosine' or 'none', got {self.scheduler!r}"
+            )
+        if self.precision not in ("fp32", "amp"):
+            raise ValueError(
+                f"ScenarioConfig.precision must be 'fp32' or 'amp', got {self.precision!r}"
             )
 
     @property
@@ -380,7 +395,16 @@ def build_study_configs(tier: int = 1) -> list[ScenarioConfig]:
 # MedMNIST v2 official train-split sizes (used only to document step matching).
 MEDMNIST_TRAIN_SIZE = {"pathmnist": 89_996, "bloodmnist": 11_959, "dermamnist": 7_007}
 
-STUDY_SETS = ("tiers", "followup", "followup-wide", "optimizer", "updatenorm", "revision")
+STUDY_SETS = (
+    "tiers",
+    "followup",
+    "followup-wide",
+    "optimizer",
+    "updatenorm",
+    "revision",
+    "largevit",
+    "largevit-pilot",
+)
 
 
 def _variant(base: ScenarioConfig, tag: str, description: str, **overrides: Any) -> ScenarioConfig:
@@ -668,6 +692,203 @@ def build_revision_configs() -> list[ScenarioConfig]:
     return cells
 
 
+# =============================================================================
+# Large-ViT study, Track B (Dec 2026): ViT-S/16 and ViT-B/16 at 224 pixels, step-based
+# =============================================================================
+
+# Frozen in docs/PROTOCOL_LARGE_VIT.md, section 8. A change here after the main runs have
+# started needs a dated entry under "Deviations" there.
+LARGEVIT_SEEDS = [42, 142, 242, 342, 442, 542, 642, 742]  # paired replicates
+LARGEVIT_FEWER_SEEDS = LARGEVIT_SEEDS[:5]
+LARGEVIT_REFERENCE_STEPS = 70_000  # S, the step count of the published reference cells
+LARGEVIT_TRAIN_SIZE = 89_996  # common training size: all of PathMNIST, a subset of OCTMNIST
+LARGEVIT_DATASETS = (("path", "pathmnist", 9), ("oct", "octmnist", 4))
+LARGEVIT_ARCHS = {
+    "s16": ("vit_small_patch16_224", 384, 12),
+    "b16": ("vit_base_patch16_224", 768, 12),
+}
+LARGEVIT_PRECISION = "fp32"  # decision of the Stage 2 STOP; "amp" adds a full-precision pair
+LARGEVIT_WARMUP_FRACTION = 0.10
+LARGEVIT_PILOT_SEED = 7  # not a replicate seed
+LARGEVIT_PILOT_STEPS = 2_000
+
+
+def largevit_log_steps(total_steps: int) -> tuple[int, ...]:
+    """Steps at which a cell stores its spectra: one grid for every budget.
+
+    0, 250, 500, then 1,000 doubling, the three budgets of the design and the last step, so
+    cells of different length can be compared at equal steps along the way.
+    """
+    s = LARGEVIT_REFERENCE_STEPS
+    grid = {0, 250, 500, s // 4, s, 4 * s, total_steps}
+    step = 1_000
+    while step < total_steps:
+        grid.add(step)
+        step *= 2
+    return tuple(sorted(g for g in grid if g <= total_steps))
+
+
+def _largevit_cell(
+    arch: str,
+    data: tuple[str, str, int],
+    suffix: str,
+    group: str,
+    description: str,
+    seeds: list[int],
+    total_steps: int = LARGEVIT_REFERENCE_STEPS,
+    precision: str = LARGEVIT_PRECISION,
+    **overrides: Any,
+) -> ScenarioConfig:
+    short, dataset_name, num_classes = data
+    timm_model, width, depth = LARGEVIT_ARCHS[arch]
+    fields: dict[str, Any] = {
+        "scenario": f"{arch}_{short}_{suffix}",
+        "model_name": timm_model,
+        "embed_dim": width,
+        "depth": depth,
+        "dataset_name": dataset_name,
+        "num_samples": None,
+        "num_classes": num_classes,
+        "epochs": 0,
+        "batch_size": 64,
+        "learning_rate": 1e-4,
+        "seeds": list(seeds),
+        "log_epochs": [],
+        "description": description,
+        "run_alignment": False,
+        "run_truncation": False,
+        "weight_decay": 0.05,
+        "train_subsample": LARGEVIT_TRAIN_SIZE,
+        "save_checkpoint": True,
+        "study_set": "largevit",
+        "timm_model": timm_model,
+        "image_size": 224,
+        "patch_size": 16,
+        "total_steps": total_steps,
+        "warmup_steps": round(LARGEVIT_WARMUP_FRACTION * total_steps),
+        "log_steps": largevit_log_steps(total_steps),
+        "precision": precision,
+        "group": group,
+    }
+    fields.update(overrides)
+    return ScenarioConfig(**fields)
+
+
+def build_largevit_configs(precision: str = LARGEVIT_PRECISION) -> list[ScenarioConfig]:
+    """Track B cells B1 to B4 and B6 (B5 is the truncation probe on their final models).
+
+    One recipe for both data sets, fixed in advance: AdamW, learning rate 1e-4, weight decay
+    0.05, warm-up over the first tenth of the steps and cosine decay to zero, gradient norm
+    clipped at 1, batch 64, stochastic depth 0.1. Eight seeds for the reference cells and the
+    quarter-budget cells, the first five of them elsewhere, one for ViT-B.
+    """
+    s = LARGEVIT_REFERENCE_STEPS
+    cells: list[ScenarioConfig] = []
+    for data in LARGEVIT_DATASETS:
+        name = data[1]
+        cells += [
+            _largevit_cell(
+                "s16", data, "s", "B1", f"ViT-S/16, {name}, S = {s} steps", LARGEVIT_SEEDS
+            ),
+            _largevit_cell(
+                "s16",
+                data,
+                "quarter",
+                "B2",
+                f"ViT-S/16, {name}, S/4 steps",
+                LARGEVIT_SEEDS,
+                total_steps=s // 4,
+            ),
+            _largevit_cell(
+                "s16",
+                data,
+                "4s",
+                "B2",
+                f"ViT-S/16, {name}, 4S steps",
+                LARGEVIT_FEWER_SEEDS,
+                total_steps=4 * s,
+            ),
+            _largevit_cell(
+                "s16",
+                data,
+                "lrhalf",
+                "B3",
+                f"ViT-S/16, {name}, half learning rate",
+                LARGEVIT_FEWER_SEEDS,
+                learning_rate=5e-5,
+            ),
+            _largevit_cell(
+                "s16",
+                data,
+                "lrdouble",
+                "B3",
+                f"ViT-S/16, {name}, double learning rate",
+                LARGEVIT_FEWER_SEEDS,
+                learning_rate=2e-4,
+            ),
+            _largevit_cell(
+                "s16",
+                data,
+                "sgd",
+                "B4",
+                f"ViT-S/16, {name}, SGD with momentum 0.9, no weight decay",
+                LARGEVIT_FEWER_SEEDS,
+                optimizer="sgd",
+                learning_rate=0.05,
+                weight_decay=0.0,
+            ),
+            _largevit_cell(
+                "b16", data, "s", "B6", f"ViT-B/16, {name}, S steps", LARGEVIT_SEEDS[:1]
+            ),
+        ]
+    for cell in cells:
+        cell.precision = precision
+    if precision == "amp":
+        cells += [
+            _largevit_cell(
+                "s16",
+                data,
+                "s_fp32",
+                "B1-control",
+                f"ViT-S/16, {data[1]}, S steps, full precision",
+                LARGEVIT_SEEDS[:1],
+                precision="fp32",
+            )
+            for data in LARGEVIT_DATASETS
+        ]
+    return cells
+
+
+def build_largevit_pilot_configs() -> list[ScenarioConfig]:
+    """Short cells that check that every recipe trains; validation data only, no test split.
+
+    Seed 7 is not a replicate seed. The same cells, cut short with ``--max-steps``, give the
+    timing run.
+    """
+    cells: list[ScenarioConfig] = []
+    for data in LARGEVIT_DATASETS:
+        for arch, suffix, extra in (
+            ("s16", "pilot", {}),
+            ("s16", "pilot_sgd", {"optimizer": "sgd", "learning_rate": 0.05, "weight_decay": 0.0}),
+            ("b16", "pilot", {}),
+        ):
+            cells.append(
+                _largevit_cell(
+                    arch,
+                    data,
+                    suffix,
+                    "pilot",
+                    f"pilot, {LARGEVIT_PILOT_STEPS} steps, {data[1]}",
+                    [LARGEVIT_PILOT_SEED],
+                    total_steps=LARGEVIT_PILOT_STEPS,
+                    save_checkpoint=False,
+                    study_set="largevit-pilot",
+                    **extra,
+                )
+            )
+    return cells
+
+
 def _resolve_seeds(
     configs: list[ScenarioConfig], seeds_csv: str, num_seeds: int | None
 ) -> list[int]:
@@ -699,11 +920,17 @@ def build_study_set(study_set: str, tier: int = 1) -> list[ScenarioConfig]:
         return build_updatenorm_configs()
     if study_set == "revision":
         return build_revision_configs()
+    if study_set == "largevit":
+        return build_largevit_configs()
+    if study_set == "largevit-pilot":
+        return build_largevit_pilot_configs()
     raise ValueError(f"unknown study set {study_set!r}; choose from {STUDY_SETS}")
 
 
 def expected_total_steps(config: ScenarioConfig) -> int:
     """Optimizer steps the training loop will take (documentation / tests for step matching)."""
+    if config.total_steps is not None:
+        return config.total_steps
     if config.dataset_name == "synthetic":
         n = config.num_samples or 1000
         steps = -(-n // config.batch_size)  # DataLoader without drop_last → ceil
@@ -1105,6 +1332,10 @@ def run_scenario_experiment(
     """
     Run a single scenario experiment with spectral tracking.
     """
+    if config.total_steps is not None:
+        raise ValueError(
+            f"{config.name} is a step-based cell; run it with `vision-spectra largevit run`"
+        )
     start_time = time.time()
     set_seed(seed)
 
@@ -1948,6 +2179,10 @@ def run_study(
     resolved_device = resolve_device(device)
 
     configs = build_study_set(study_set, tier)
+    if any(c.total_steps is not None for c in configs):
+        raise typer.BadParameter(
+            f"set {study_set!r} holds step-based cells; run it with `vision-spectra largevit run`"
+        )
     if cells_csv.strip():
         wanted = {c.strip() for c in cells_csv.split(",") if c.strip()}
         unknown = wanted - {c.name for c in configs}
