@@ -859,7 +859,14 @@ def truncate_cell(
             mlflow.log_params({"config_hash": key, **_environment_params(device)})
             mlflow.set_tags({"cell": config.name, "group": config.group, "seed": str(seed)})
             outcome = probe_model(load_final_model(config, run), batches, device, config.precision)
+            # The accuracy of always answering the largest class of the probe images: the
+            # floor against which the head-drop profile is read (OCTMNIST is not balanced).
+            counts = np.bincount(data.labels["val"][indices], minlength=data.n_classes)
+            outcome["constant_prediction_accuracy"] = 100.0 * float(counts.max() / counts.sum())
             mlflow.log_metric("reference_accuracy", outcome["reference_accuracy"])
+            mlflow.log_metric(
+                "constant_prediction_accuracy", outcome["constant_prediction_accuracy"]
+            )
             for family, profile in outcome["rank_profile"].items():
                 for rank, value in profile.items():
                     mlflow.log_metric(f"rank/{family}_acc", value, step=rank)

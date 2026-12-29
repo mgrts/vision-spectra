@@ -595,10 +595,11 @@ def probe_tables(
     probes: dict[tuple[str, int], dict[str, Any]], configs: list[ScenarioConfig]
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Required ranks, rank profiles and head-drop profiles as long tables."""
-    chance = {c.name: 100.0 / c.num_classes for c in configs}
+    uniform = {c.name: 100.0 / c.num_classes for c in configs}
     required, profile, head = [], [], []
     for (cell, seed), probe in sorted(probes.items()):
         reference = float(probe["reference_accuracy"])
+        floor = float(probe.get("constant_prediction_accuracy", uniform[cell]))
         for scope, rank in probe["required_rank"].items():
             required.append(
                 {
@@ -623,7 +624,7 @@ def probe_tables(
                 )
         for scope, values in probe["head_drop_profile"].items():
             for count, accuracy in values.items():
-                above = reference - chance[cell]
+                above = reference - floor
                 head.append(
                     {
                         "cell": cell,
@@ -632,7 +633,8 @@ def probe_tables(
                         "n_removed": int(count),
                         "accuracy": float(accuracy),
                         "reference_accuracy": reference,
-                        "share_above_chance": (float(accuracy) - chance[cell]) / above
+                        "constant_prediction_accuracy": floor,
+                        "share_above_constant": (float(accuracy) - floor) / above
                         if above > 0
                         else np.nan,
                     }

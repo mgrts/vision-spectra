@@ -202,6 +202,16 @@ class TestEndToEnd:
         assert np.allclose(full["accuracy"], full["reference_accuracy"])
         head = _csv(store, "head_drop")
         assert set(head["n_removed"]) == {1, 2, 4, 8}
+        # the floor is the share of the largest class among the probe images, per data set
+        floors = head.groupby("cell")["constant_prediction_accuracy"].first()
+        for probe in store["probes"]:
+            assert floors[probe["cell"]] == pytest.approx(probe["constant_prediction_accuracy"])
+        assert 100.0 / 9 <= floors["s16_path_s"] <= 100.0 and floors["s16_oct_s"] >= 25.0
+        defined = head.dropna(subset=["share_above_constant"])
+        expected = (defined["accuracy"] - defined["constant_prediction_accuracy"]) / (
+            defined["reference_accuracy"] - defined["constant_prediction_accuracy"]
+        )
+        assert np.allclose(defined["share_above_constant"], expected)
         h3 = _csv(store, "h3_contrasts")
         assert len(h3) == 7 and (h3["n_seeds"] == 3).all() and h3["primary"].sum() == 1
         table = required[required["scope"] == "all"].pivot(

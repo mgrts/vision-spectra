@@ -288,9 +288,10 @@ if the data effect on the spectra is small or equivalent under section 8.5 and t
 of the required-rank contrast excludes zero, H3 is supported. If the spectra do not match,
 the contrast is reported and H3 is stated as not tested in the form in which it was posed.
 
-Removing the `n` largest singular values (`n` = 1, 2, 4, 8) is reported as the share of the
-accuracy above chance that remains. It is descriptive: the two data sets have 9 and 4
-classes.
+Removing the `n` largest singular values (`n` = 1, 2, 4, 8) is reported as the share that
+remains of the accuracy above a constant prediction (the share of the largest class among
+the 4,000 images). It is descriptive: the two data sets have 9 and 4 classes and different
+class balance.
 
 ### 8.7 ViT-B
 
