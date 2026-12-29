@@ -2,7 +2,7 @@
 
 This file fixes the analysis before results exist. The Track A part is frozen by the commit
 that adds this file, which precedes the first spectrum computed on a public checkpoint.
-The Track B part is a draft and is frozen in Stage 2, before the main runs. Later changes
+The Track B part (section 8) is frozen in Stage 2, before the main runs. Later changes
 are logged in the dated "Deviations" section at the end and never made silently.
 
 Design and sources: `docs/STAGE0_PLAN_LARGE_VIT.md`.
@@ -143,12 +143,206 @@ is shown and what it cannot separate is stated.
 - The spectra are computed on CPU in double precision. Results on Apple Silicon are not
   claimed to be bit-reproducible on other hardware.
 
-## 8. Track B (draft, frozen in Stage 2)
+## 8. Track B: controlled training
 
-Cells, statistics, margins and families as proposed in section 4 of
-`docs/STAGE0_PLAN_LARGE_VIT.md`. Replicates are paired by seed. Hyperparameters are fixed in
-advance and identical for both data sets; validation data only is used before the
-configuration is frozen, and the test set is opened once after that.
+Proposed on 30 December 2026, before any training run at 224 pixels. The three items marked
+"open" below are decided by the author at the end of Stage 2; the commit that records those
+decisions freezes this section, and it precedes the first run of the set `largevit`. Pilot
+and timing runs (section 8.8) come before that commit. Their numbers are not results.
+
+### 8.1 Design
+
+| Block | Cells | Steps | Optimiser, learning rate | Seeds |
+| --- | --- | --- | --- | --- |
+| B1 | `s16_path_s`, `s16_oct_s` | S = 70,000 | AdamW, 1e-4 | 8 |
+| B2 | `s16_path_quarter`, `s16_oct_quarter` | S/4 = 17,500 | AdamW, 1e-4 | 8 |
+| B2 | `s16_path_4s`, `s16_oct_4s` | 4S = 280,000 | AdamW, 1e-4 | 5 |
+| B3 | `s16_{path,oct}_lrhalf`, `s16_{path,oct}_lrdouble` | S | AdamW, 5e-5 and 2e-4 | 5 |
+| B4 | `s16_path_sgd`, `s16_oct_sgd` | S | SGD with momentum 0.9, 0.05 | 5 |
+| B6 | `b16_path_s`, `b16_oct_s` | S | AdamW, 1e-4 | 1 |
+
+14 cells and 74 runs. B5 is the probe of section 8.6 on the final models. The seeds are 42,
+142, 242, 342, 442, 542, 642 and 742; a cell with five seeds uses the first five and a cell
+with one seed uses 42. The cells are the entries of
+`run_spectral_analysis.build_largevit_configs`.
+
+- **Model.** timm `vit_small_patch16_224` (width 384, depth 12, 6 heads) and
+  `vit_base_patch16_224` (width 768, depth 12, 12 heads), 224 pixels, patch 16, no
+  pre-trained weights, stochastic depth 0.1, no dropout.
+- **Data.** PathMNIST and OCTMNIST at 224 pixels from MedMNIST+ (Zenodo record 10519652,
+  version 3.0), each file checked against the MD5 in `medmnist.INFO`. The official splits
+  are used. PathMNIST has 89,996 training images and OCTMNIST 97,477; every run trains on
+  89,996 images, all of PathMNIST or a subset of OCTMNIST drawn without replacement from a
+  generator that depends on the seed only. Grey-scale images are repeated over three
+  channels. Inputs of both data sets are scaled to [-1, 1].
+- **Augmentation.** Horizontal flip, rotation within 15 degrees, a shift of up to 10 % of
+  the image side on each axis (applied in the frame of the input image, before the rotation
+  and the scaling), scale 0.9 to 1.1, brightness and contrast within 20 %. This is the
+  family of transforms of the published article applied to the whole batch on the training
+  device. It is not the same implementation, and saturation is not changed, so that one
+  recipe serves colour and grey-scale images.
+- **Recipe.** AdamW with betas 0.9 and 0.999, learning rate 1e-4, weight decay 0.05 on all
+  parameters, linear warm-up over the first tenth of the steps, cosine decay to zero,
+  gradient norm clipped at 1, batch 64, cross-entropy. The SGD cells use momentum 0.9, no
+  weight decay and learning rate 0.05, with the same schedule and clipping. These are the
+  values of the published article, where the warm-up was 5 of 50 epochs and the cosine ended
+  at a learning rate of 1e-6 instead of zero.
+- **Precision (open, decision 1).** The code default is single precision. If mixed precision
+  is chosen, both B1 cells are also run once in single precision with seed 42 and the
+  difference of every descriptor between the two is reported.
+
+### 8.2 Pairing
+
+A replicate is a seed. Within a replicate all cells have:
+
+- the same initial weights in every layer but the classifier, which has a different size for
+  the two data sets and is drawn from its own generator;
+- the same positions in the training subset at every optimiser step, a function of the seed
+  and the step;
+- the same augmentation parameters at every step, drawn on the CPU from a generator seeded
+  by the seed and the step;
+- the same seed of the device generator at every step, which fixes the stochastic-depth
+  draws on one device.
+
+Cells with different budgets or learning rates share all of this and differ in the schedule
+only. A run that is interrupted continues from a checkpoint with the same sequence. Runs on
+MPS and CUDA are not bit-reproducible, and no claim of that kind is made.
+
+### 8.3 What is stored
+
+The singular values of the 72 block matrices of a model (12 blocks, six each), computed on the
+CPU in double precision, at optimiser steps 0, 250, 500, 1,000 and then doubling, at 17,500,
+70,000 and 280,000 where the budget reaches them, and at the last step. Validation accuracy
+and loss are stored at the same steps. The grid is in optimiser steps and is the same for
+every cell, so cells of different budgets can be read at equal steps.
+
+### 8.4 Descriptors
+
+Measured on the model after the last step. There is no selection of a best checkpoint.
+
+- **P1**, the Hill tail index of section 2.
+- **P2 for Track B**, the relative change of the stable rank: the stable rank of a matrix
+  divided by its value at step 0 of the same run, minus one. This is the definition of the
+  published article; the cells of a replicate share step 0. The version of section 2, with
+  the Gaussian control of the same shape, is reported as secondary.
+
+Both are model means over the 72 matrices and are also given per family. The secondary
+descriptors of section 2 are reported under their own names. The tail-fraction sensitivity
+(5 %, 20 %, fixed counts) is shown for the contrasts of family B-H1. Step 0 and the Gaussian
+control of section 4 give the values of every estimator without training.
+
+### 8.5 Contrasts and families
+
+The unit is the seed. `d(data, cell)` is a descriptor of the final model.
+
+- `C_data(b) = d(path, b) - d(oct, b)` for a budget or variant `b`.
+- `C_steps = mean over the two data sets of [d(., S) - d(., S/4)]`, also given per data set.
+- `C_long = mean over the two data sets of [d(., 4S) - d(., S)]`.
+- `R = |mean C_data(S)| / |mean C_steps|`, with the bootstrap interval of section 3.2 over
+  seeds.
+
+Each contrast is reported as the mean paired difference with a 95 % BCa bootstrap interval
+and the exact two-sided sign-flip p-value.
+
+**H1** is supported for a descriptor if the upper end of the 95 % interval of `R` is below 1.
+The data effect is called small if it is below 0.25. Separately, the two data sets are
+called equivalent in relative stable rank if the 90 % interval of `C_data(S)` for P2 lies
+within plus or minus 0.03 (open, decision 2: the margins 0.25 and 0.03).
+
+Families, Holm-corrected each:
+
+- **B-H1** (8 seeds): `C_data(S)` and `C_steps` for P1 and P2. Four p-values.
+- **B-LR** (5 seeds): `d(., lrhalf) - d(., S)` and `d(., lrdouble) - d(., S)` for each data
+  set and P1, P2. Eight p-values.
+- **B-OPT** (5 seeds): `d(., sgd) - d(., S)` for each data set and P1, P2. Four p-values.
+- **B-H3** (8 seeds): the required-rank contrast of section 8.6 for all matrices together
+  and for each of the six families. Seven p-values; the one for all matrices is primary.
+
+Reported with intervals and without a family: `C_long`, `C_data` at S/4, 4S, both changed
+learning rates and SGD, the ratio `R` with `C_long` in the denominator, every contrast per
+matrix family, and every secondary descriptor.
+
+With five seeds the exact sign-flip test cannot return a p-value below 2/32 = 0.0625. No
+contrast of B-LR or B-OPT can therefore be significant at 0.05, before or after correction;
+these two families are read from their intervals, and this is stated wherever they are shown
+(open, decision 3: five or eight seeds for B3 and B4). With eight seeds the smallest p-value
+is 2/256, and 0.031 after correction in a family of four.
+
+### 8.6 Probe B5: directions needed for the accuracy
+
+On the final models of B1 and, without tests, of B6. Every block matrix is decomposed once,
+the fused attention matrix split into query, key and value. For one family at a time, and
+for all families together, the matrices of every block are replaced by their best
+approximation of rank `r`, for `r` in 1, 2, 4, 8, 16, 32, 48, 64, 96, 128, 192, 256 and 384
+(and 512, 768 for ViT-B). Accuracy is measured on 4,000 validation images, a subset fixed in
+advance (seed 20270101) and the same for every model of a data set.
+
+The **required rank** is the smallest `r` of the grid from which the accuracy is never more
+than 1 percentage point below the accuracy of the unchanged model on the same images (open,
+part of decision 2: the tolerance). The rule is one-sided: an accuracy above that of the
+unchanged model counts as reached. The contrast is `log2 r(path) - log2 r(oct)` at S. The grid is
+coarse, so the contrast can be zero in every seed; the exact sign-flip p-value is then 1.
+
+**H3** concerns this contrast where the spectra match. It is reported next to `C_data(S)`:
+if the data effect on the spectra is small or equivalent under section 8.5 and the interval
+of the required-rank contrast excludes zero, H3 is supported. If the spectra do not match,
+the contrast is reported and H3 is stated as not tested in the form in which it was posed.
+
+Removing the `n` largest singular values (`n` = 1, 2, 4, 8) is reported as the share of the
+accuracy above chance that remains. It is descriptive: the two data sets have 9 and 4
+classes.
+
+### 8.7 ViT-B
+
+One seed per data set at S. The descriptors are shown beside the ViT-S values of the same
+seed. There is no test, and tail indices are not compared across the two architectures
+(section 2).
+
+### 8.8 Tuning, pilot and test split
+
+- No hyperparameter is tuned per data set, and none is tuned on these data at all unless the
+  pilot fails. The values of section 8.1 were fixed before any run at 224 pixels.
+- The pilot set `largevit-pilot` uses seed 7, which is not a replicate seed, 2,000 steps
+  with the full shape of the schedule, both data sets, and three recipes: ViT-S with AdamW,
+  ViT-S with SGD and ViT-B with AdamW. It reads training and validation data only. It
+  answers one question: does the recipe train, that is, does the loss stay finite and the
+  validation accuracy exceed chance after 2,000 steps on both data sets.
+- If a recipe fails the pilot, the learning rate of its optimiser is chosen among three
+  values (AdamW: 5e-5, 1e-4, 2e-4; SGD: 0.025, 0.05, 0.1) by the mean validation accuracy
+  over the two data sets after 2,000 steps. The other optimiser then gets the same search
+  with the same budget, and the outcome is an entry under Deviations.
+- The test split is read once per run, after the last step of a run of the main set.
+  Nothing is chosen with it. The pilot, the timing runs and the probe of section 8.6 do not
+  read it.
+
+### 8.9 Exclusions and stopping
+
+- The design is fixed at the 74 runs of section 8.1. The report can be built at any time
+  and is marked partial until every run is finished or excluded; no interim result changes
+  the design.
+- Order of running: first B1 and the S/4 cells, then B3, B4 and B6, then the 4S cells;
+  within each of the three groups replicate by replicate. If the budget ends early, the
+  replicates that are complete are analysed and the missing ones are stated.
+- A run is excluded only if its training loss becomes non-finite. It is recorded with the
+  step, not repeated and listed in the report. A contrast uses the seeds for which every run
+  it needs is finished, and each table gives that number. If more than half of the seeds of
+  a cell are excluded, the contrasts of that cell are not computed and the cell is reported
+  as failed.
+- A run that stops for a technical reason (interruption, memory) is continued or repeated.
+  This is not an exclusion. A run that stops during its last evaluation repeats that
+  evaluation on the same final model; a test accuracy that is already logged is not
+  measured again.
+- A finished run counts for a cell only if the hash of its configuration is that of the cell
+  as the frozen code defines it. All runs of the main set are made on one kind of device, a
+  run is continued only on the kind of device it was started on, and the report stays
+  partial if the finished runs come from more than one.
+- No seed and no data set is dropped because of its result.
+
+### 8.10 Reporting
+
+Section 7 applies. `vision-spectra largevit report` rebuilds every table and figure of
+Track B from the logged runs. The device, the precision and the code version of every run
+are logged with it.
 
 ## Deviations
 
