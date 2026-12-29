@@ -306,7 +306,9 @@ seed. There is no test, and tail indices are not compared across the two archite
   with the full shape of the schedule, both data sets, and three recipes: ViT-S with AdamW,
   ViT-S with SGD and ViT-B with AdamW. It reads training and validation data only. It
   answers one question: does the recipe train, that is, does the loss stay finite and the
-  validation accuracy exceed chance after 2,000 steps on both data sets.
+  validation accuracy after 2,000 steps exceed, on both data sets, the share of the largest
+  class in the validation split (the accuracy of a constant prediction; the classes of
+  OCTMNIST are not balanced).
 - If a recipe fails the pilot, the learning rate of its optimiser is chosen among three
   values (AdamW: 5e-5, 1e-4, 2e-4; SGD: 0.025, 0.05, 0.1) by the mean validation accuracy
   over the two data sets after 2,000 steps. The other optimiser then gets the same search
