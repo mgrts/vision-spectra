@@ -315,6 +315,77 @@ class TestEndToEnd:
         exclusions = pd.read_csv(out / "exclusions.csv")
         assert list(exclusions["checkpoint_id"]) == [specs[5].id]
 
+    def test_diverged_checkpoints_are_excluded_and_the_report_completes(self, store):
+        """Two published files of NaN weights: excluded, not failed, and reported as such."""
+        remote = store / "remote"
+        remote.mkdir()
+        recipes = list(itertools.product(AUGS, ("0.03", "0.1"), ("0.0", "0.1")))
+        specs = self._specs(remote, recipes)
+        by_id = {s.id: s for s in specs}
+        diverged = ["i21k-light1-0.03-0.1", "i1k-medium2-0.03-0.0"]
+        for name in diverged:
+            arrays = dict(np.load(remote / f"{name}.npz"))
+            np.savez(
+                remote / f"{name}.npz", **{k: np.full_like(v, np.nan) for k, v in arrays.items()}
+            )
+        rcs.run_control(("S/16",), seeds=(1, 2, 3))
+        result = rcs.run_collection(specs, "augreg", store / "ckpt")
+        assert result["ran"] == 82 and not result["failures"]
+        assert sorted(i for i, _ in result["excluded"]) == sorted(diverged)
+        assert all("non-finite" in reason for _, reason in result["excluded"])
+        # a second pass neither repeats nor forgets them
+        again = rcs.run_collection(specs, "augreg", store / "ckpt")
+        assert again["ran"] == 0 and again["skipped"] == 82 and len(again["excluded"]) == 2
+
+        out = store / "report"
+        status = cr.generate_report(out, specs, [])
+        assert status["complete"], status["incomplete_because"]
+        assert status["augreg_finished"] == 82 and status["augreg_excluded"] == 2
+        exclusions = pd.read_csv(out / "exclusions.csv")
+        assert sorted(exclusions["checkpoint_id"]) == sorted(diverged)
+        assert (exclusions["status"] == cr.EXCLUDED).all()
+        assert exclusions["reason"].str.contains("non-finite").all()
+
+        contrasts = pd.read_csv(
+            out / "augreg_contrasts.csv", keep_default_na=False, na_values=[""]
+        )
+        model = contrasts[(contrasts["scope"] == "model") & (contrasts["descriptor"] == "hill")]
+        n = model.set_index("contrast")["n_recipes"].to_dict()
+        assert n == {"C_data": 27, "C_steps": 27, "C_both": 26}
+        tested = contrasts[contrasts["test_family"].notna()]
+        assert len(tested) == 28 and tested["p_holm"].notna().all()
+        ratio = pd.read_csv(out / "augreg_ratio.csv")
+        assert (ratio["n_recipes"] == 26).all()
+
+        shares = pd.read_csv(out / "augreg_variance_shares.csv")
+        assert (shares["n_recipes"] == 27).all() and (shares["n_checkpoints"] == 54).all()
+        assert not shares["balanced"].any()
+        # the cell factor stays orthogonal to the recipe: the two sums of squares and the
+        # cell-by-recipe remainder add up to the total
+        wide = pd.read_csv(out / "descriptors_per_checkpoint.csv").set_index("checkpoint_id")
+        used = [
+            s
+            for s in specs
+            if s.factors["cell"] in cr.SUB_DESIGNS["data"]
+            and s.factors["recipe"] != by_id["i1k-medium2-0.03-0.0"].factors["recipe"]
+        ]
+        table = pd.DataFrame(
+            {
+                "recipe": [s.factors["recipe"] for s in used],
+                "cell": [s.factors["cell"] for s in used],
+                "value": [wide.loc[s.id, "hill"] for s in used],
+            }
+        ).pivot(index="recipe", columns="cell", values="value")
+        grand = table.to_numpy().mean()
+        row = shares[(shares["descriptor"] == "hill") & (shares["sub_design"] == "data")].iloc[0]
+        assert row["ss_between_recipes"] == pytest.approx(
+            2 * ((table.mean(axis=1) - grand) ** 2).sum()
+        )
+        assert row["ss_cell"] == pytest.approx(27 * ((table.mean(axis=0) - grand) ** 2).sum())
+        assert row["ss_cell"] + row["ss_between_recipes"] <= row["ss_total"] * (1 + 1e-12)
+        summary = (out / "summary.md").read_text()
+        assert "PARTIAL" not in summary and "2 excluded under section 6" in summary
+
     def test_missing_control_is_an_error(self, store):
         with pytest.raises(RuntimeError, match="control"):
             cr.generate_report(store / "report", [], [])
@@ -429,4 +500,4 @@ class TestReviewCases:
         status = cr.generate_report(tmp_path, listed, [])
         assert not status["complete"]
         reasons = " ".join(status["incomplete_because"])
-        assert "without a finished run" in reasons and "expected 8 and 48" in reasons
+        assert "neither finished nor excluded" in reasons and "expected 8 and 48" in reasons

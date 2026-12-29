@@ -113,6 +113,7 @@ SUB_DESIGNS: dict[str, tuple[str, str]] = {
 }
 RECIPE_FACTORS: tuple[str, ...] = ("aug", "wd", "do")
 N_RECIPES = 28
+EXCLUDED = "excluded (protocol, section 6)"
 SMALL_RATIO = 0.25
 
 # Figure inks: three categorical slots that stay apart under colour-vision deficiency,
@@ -426,26 +427,38 @@ def augreg_variance_shares(values: pd.DataFrame) -> pd.DataFrame:
             continue
         for sub_design, cells in SUB_DESIGNS.items():
             design = group[group["cell"].isin(cells)]
-            counts = design.groupby(factors).size()
-            expected = 2 * N_RECIPES
-            balanced = len(design) == expected and len(counts) == expected
+            # A sub-design uses the recipes that have both of its cells, so the cell factor
+            # stays orthogonal to the recipe when a checkpoint is excluded.
+            per_recipe = design.groupby("recipe")["cell"].nunique()
+            design = design[design["recipe"].isin(per_recipe[per_recipe == len(cells)].index)]
             if design.empty:
                 continue
+            counts = design.groupby(factors).size()
+            n_recipes = int(design["recipe"].nunique())
+            balanced = n_recipes == N_RECIPES and len(counts) == len(design) == 2 * N_RECIPES
             ss = main_effect_shares(design, factors)
             total = ss["ss_total"] or np.nan
+            recipe_means = design.groupby("recipe")["value"].mean()
             row = {
                 "arch": arch,
                 "descriptor": descriptor,
                 "sub_design": sub_design,
                 "n_checkpoints": len(design),
+                "n_recipes": n_recipes,
                 "balanced": balanced,
                 "ss_total": ss["ss_total"],
+                # Between-recipe sum of squares: exact whether or not the three recipe
+                # factors are balanced against each other; it also holds their interactions.
+                "ss_between_recipes": float(
+                    (len(cells) * (recipe_means - design["value"].mean()) ** 2).sum()
+                ),
             }
             for name in (*factors, "residual"):
                 row[f"ss_{name}"] = ss[f"ss_{name}"]
                 row[f"share_{name}"] = ss[f"ss_{name}"] / total
             row["ss_recipe"] = sum(ss[f"ss_{f}"] for f in RECIPE_FACTORS)
             row["share_recipe"] = row["ss_recipe"] / total
+            row["share_between_recipes"] = row["ss_between_recipes"] / total
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -462,7 +475,10 @@ def h2_verdicts(shares: pd.DataFrame) -> pd.DataFrame:
             {
                 "arch": arch,
                 "descriptor": descriptor,
+                "n_recipes_data_design": int(data["n_recipes"]),
+                "n_recipes_steps_design": int(steps["n_recipes"]),
                 "ss_recipe_in_data_design": data["ss_recipe"],
+                "ss_between_recipes_in_data_design": data["ss_between_recipes"],
                 "ss_data_set": data["ss_cell"],
                 "ss_training_length": steps["ss_cell"],
                 "recipe_exceeds_data": bool(data["ss_recipe"] > data["ss_cell"]),
@@ -854,9 +870,26 @@ def _summary_markdown(
         "`docs/PROTOCOL_LARGE_VIT.md`. Observational: recipes are matched settings, not seeds.",
         "",
         f"AugReg checkpoints with a finished run: {status['augreg_finished']} of "
-        f"{status['augreg_listed']}. Second tier: {status['second_tier_finished']} of "
+        f"{status['augreg_listed']}"
+        + (
+            f" ({status['augreg_excluded']} excluded under section 6 of the protocol, listed "
+            "at the end)"
+            if status.get("augreg_excluded")
+            else ""
+        )
+        + f". Second tier: {status['second_tier_finished']} of "
         f"{status['second_tier_listed']}.",
     ]
+    if status.get("augreg_excluded"):
+        lines += [
+            "",
+            "An excluded checkpoint takes its recipe out of the contrasts and the sub-design "
+            "that need its cell; `n_recipes` in every table is the number of recipes used. "
+            "Where a sub-design has fewer than 28 recipes, augmentation, weight decay and "
+            "dropout are not exactly balanced against each other and their sums of squares "
+            "are those of the level means, each without adjustment for the other two; the "
+            "between-recipe share does not depend on this.",
+        ]
     if not status["complete"]:
         lines += [
             "",
@@ -873,7 +906,7 @@ def _summary_markdown(
     lines += ["", "## Ratio of the data effect to the length effect (H1, observational)", ""]
     lines.append(_markdown_table(ratio[ratio["scope"] == "model"].drop(columns=["scope"])))
     lines += ["", "## Variance shares (H2)", ""]
-    share_columns = ["arch", "descriptor", "sub_design", "n_checkpoints", "balanced"]
+    share_columns = ["arch", "descriptor", "sub_design", "n_checkpoints", "n_recipes"]
     share_columns += [c for c in shares.columns if c.startswith("share_")]
     lines.append(_markdown_table(shares[share_columns]) if len(shares) else "No data.")
     lines += ["", _markdown_table(verdicts, digits=4) if len(verdicts) else ""]
@@ -928,7 +961,7 @@ def _summary_markdown(
             f"Finished runs of checkpoints outside the inventory, ignored: "
             f"{status['unlisted_runs_ignored']}.",
         ]
-    lines += ["", "## Checkpoints without a finished run", ""]
+    lines += ["", "## Checkpoints without a finished run (excluded, failed or pending)", ""]
     lines.append(_markdown_table(exclusions) if len(exclusions) else "None.")
     return "\n".join(lines) + "\n"
 
@@ -940,7 +973,7 @@ def _exclusions(listed: dict[str, list[str]], finished: dict[str, set[str]]) -> 
         missing = [i for i in ids if i not in finished[collection]]
         if not missing:
             continue
-        reasons: dict[str, str] = {}
+        reasons: dict[str, tuple[str, str]] = {}
         experiment = client.get_experiment_by_name(f"checkpoints_{collection}")
         if experiment is not None:
             failed = client.search_runs(
@@ -949,19 +982,41 @@ def _exclusions(listed: dict[str, list[str]], finished: dict[str, set[str]]) -> 
                 order_by=["attributes.start_time ASC"],
                 max_results=5000,
             )
-            for run in failed:
-                reasons[run.data.params.get("checkpoint_id", "")] = run.data.tags.get(
-                    "failure_reason", "run failed; reason in the run log"
+            for run in failed:  # oldest first, so the latest run of a checkpoint decides
+                reasons[run.data.params.get("checkpoint_id", "")] = (
+                    EXCLUDED if run.data.tags.get("exclusion") else "failed",
+                    run.data.tags.get("failure_reason", "run failed; reason in the run log"),
                 )
         for checkpoint_id in missing:
+            status, reason = reasons.get(checkpoint_id, ("not processed", "not processed yet"))
             rows.append(
                 {
                     "collection": collection,
                     "checkpoint_id": checkpoint_id,
-                    "reason": reasons.get(checkpoint_id, "not processed yet"),
+                    "status": status,
+                    "reason": reason,
                 }
             )
-    return pd.DataFrame(rows, columns=["collection", "checkpoint_id", "reason"])
+    return pd.DataFrame(rows, columns=["collection", "checkpoint_id", "status", "reason"])
+
+
+def expected_recipes(specs: list[Any], excluded: set[str]) -> dict[tuple[str, str, str], int]:
+    """Recipes that have both cells of a pair once the excluded checkpoints are left out.
+
+    Keys are ``(arch, cell, cell)`` for every pair of cells a contrast or a sub-design uses.
+    """
+    present: dict[tuple[str, str], set[str]] = {}
+    for spec in specs:
+        factors = getattr(spec, "factors", {}) or {}
+        if spec.id in excluded or "cell" not in factors:
+            continue
+        present.setdefault((spec.arch, factors["cell"]), set()).add(factors.get("recipe", ""))
+    out = {}
+    for arch in sorted({arch for arch, _ in present}):
+        for first, second in {*CONTRASTS.values(), *SUB_DESIGNS.values()}:
+            both = present.get((arch, first), set()) & present.get((arch, second), set())
+            out[(arch, first, second)] = len(both)
+    return out
 
 
 def generate_report(
@@ -1090,25 +1145,55 @@ def generate_report(
     # matrix families (A2); 2 descriptors x 2 sub-designs for the variance shares.
     expected_a1 = 4 * len(listed_archs)
     expected_a2 = 4 * len(FAMILIES) * len(listed_archs)
+    excluded_ids = {
+        collection: set(
+            exclusions.loc[
+                (exclusions["collection"] == collection) & (exclusions["status"] == EXCLUDED),
+                "checkpoint_id",
+            ]
+        )
+        for collection in listed_ids
+    }
+    # With no exclusion every pair of cells has the 28 recipes; an excluded checkpoint takes
+    # its recipe out of the contrasts and the sub-design that need its cell.
+    expected = expected_recipes(augreg_specs or [], excluded_ids["augreg"])
     reasons = []
     if not listed_ids["augreg"]:
         reasons.append("no AugReg inventory given")
     for collection, ids in listed_ids.items():
-        missing = len(set(ids) - finished[collection])
+        missing = len(set(ids) - finished[collection] - excluded_ids[collection])
         if missing:
-            reasons.append(f"{missing} listed {collection} checkpoint(s) without a finished run")
-    if n_complete != N_RECIPES:
-        reasons.append(f"a primary contrast has {n_complete} of {N_RECIPES} recipes")
+            reasons.append(
+                f"{missing} listed {collection} checkpoint(s) neither finished nor excluded"
+            )
+    short = [
+        f"{row.arch} {row.contrast}: {row.n_recipes} of {expected[key]}"
+        for row in primary_rows.itertuples()
+        if (key := (row.arch, *CONTRASTS[row.contrast])) in expected
+        and row.n_recipes != expected[key]
+    ]
+    if short or not len(primary_rows):
+        reasons.append(
+            "a primary contrast lacks recipes (" + "; ".join(sorted(set(short))[:6]) + ")"
+            if short
+            else "no primary contrast"
+        )
     if (n_a1, n_a2) != (expected_a1, expected_a2):
         reasons.append(
             f"families A1 and A2 hold {n_a1} and {n_a2} p-values, "
             f"expected {expected_a1} and {expected_a2}"
         )
-    if len(shares) != 4 * len(listed_archs) or not bool(shares["balanced"].all()):
-        reasons.append("a variance-share sub-design is missing or not balanced")
+    shares_ok = len(shares) == 4 * len(listed_archs) and all(
+        row.n_recipes == expected.get((row.arch, *SUB_DESIGNS[row.sub_design]), -1)
+        and row.n_checkpoints == 2 * row.n_recipes
+        for row in shares.itertuples()
+    )
+    if not shares_ok:
+        reasons.append("a variance-share sub-design is missing or lacks recipes")
     status = {
         "augreg_listed": len(listed_ids["augreg"]),
         "augreg_finished": len(finished["augreg"]),
+        "augreg_excluded": len(excluded_ids["augreg"]),
         "second_tier_listed": len(listed_ids["second_tier"]),
         "second_tier_finished": len(finished["second_tier"]),
         "unlisted_runs_ignored": unlisted,

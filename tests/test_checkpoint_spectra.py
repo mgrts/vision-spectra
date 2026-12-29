@@ -524,6 +524,33 @@ class TestReviewCases:
         with pytest.raises(ValueError, match="balanced"):
             rcs.build_augreg_specs(tmp_path / "index.csv", ("S/16",))
 
+    def test_file_of_non_finite_weights_is_excluded_and_kept(self, tmp_path):
+        source = tmp_path / "remote.npz"
+        _write_augreg_npz(source)
+        arrays = dict(np.load(source))
+        key = next(k for k in arrays if k.endswith("query/kernel"))
+        arrays[key] = arrays[key].copy()
+        arrays[key].flat[0] = np.inf  # one entry is enough
+        np.savez(source, **arrays)
+        spec = _spec("diverged", source)
+        previous = mlflow.get_tracking_uri()
+        mlflow.set_tracking_uri(str(tmp_path / "mlruns"))
+        try:
+            result = rcs.run_collection([spec], "augreg", tmp_path / "ckpt")
+            assert result["ran"] == 0 and not result["failures"]
+            assert [i for i, _ in result["excluded"]] == ["diverged"]
+            run = mlflow.search_runs(
+                experiment_names=["checkpoints_augreg"], output_format="list"
+            )[0]
+            assert run.info.status == "FAILED"
+            assert run.data.tags["exclusion"] == "non_finite_weights"
+            assert "1 of" in run.data.tags["failure_reason"]
+            assert len(run.data.params["file_sha256"]) == 64
+            # the published file is the evidence, so the local copy stays
+            assert (tmp_path / "ckpt" / "augreg" / "diverged.npz").exists()
+        finally:
+            mlflow.set_tracking_uri(previous)
+
     def test_damaged_local_file_is_removed_for_the_next_run(self, tmp_path):
         source = tmp_path / "remote.npz"
         _write_augreg_npz(source)

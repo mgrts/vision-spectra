@@ -85,7 +85,7 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
   rules are in `docs/STAGE0_PLAN_LARGE_VIT.md`.
 - `tests/` — `test_data.py`, `test_losses.py`, `test_metrics.py`, `test_training.py`,
   `test_spectral_study.py`, `test_lora_adaptation.py`, `test_paired.py`, `test_checkpoint_spectra.py`,
-  `test_checkpoint_report.py`, `test_version.py` (plain pytest, **234 tests**; get the live count with
+  `test_checkpoint_report.py`, `test_version.py` (plain pytest, **236 tests**; get the live count with
   `poetry run pytest --collect-only -q`).
 
 ## How to run
@@ -199,10 +199,14 @@ No Makefile. Tooling is invoked directly:
     AugReg recipes are matched settings, not seeds; the analysis (contrasts, ratio, variance
     shares, Holm families A1 = 8 and A2 = 48 p-values) is frozen in
     `docs/PROTOCOL_LARGE_VIT.md`, and any change to it goes under "Deviations" there with a
-    date. (f) `report` prints PARTIAL, with the reasons, until all listed checkpoints have a
-    finished run, every primary contrast has 28 recipes, families A1 and A2 hold 8 and 48
-    p-values and the four sub-designs are balanced; nothing from a partial report is a
-    result. Only listed checkpoints enter the analysis, a mean over matrices is NaN if one
+    date. (f) `report` prints PARTIAL, with the reasons, until every listed checkpoint has a
+    finished run or is excluded, every primary contrast and sub-design has the recipes that
+    remain and families A1 and A2 hold 8 and 48 p-values; nothing from a partial report is a
+    result. A checkpoint is excluded only by the runner, when a block matrix of the published
+    file has a non-finite entry (two ViT-S runs diverged upstream): the run stays FAILED with
+    the tag `exclusion`, is not retried, and its recipe leaves the contrasts and the
+    sub-design that need its cell (protocol, Deviations, second entry of 29 December 2026).
+    Only listed checkpoints enter the analysis, a mean over matrices is NaN if one
     matrix has no value, and an architecture without a Gaussian control is an error.
     A download becomes a file only when its size and MD5 match the remote object. (g) No number in a table or in the text is
     typed by hand: `summary.md` is written from the same tables.

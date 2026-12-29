@@ -177,3 +177,35 @@ computed. None changes a definition in sections 2 to 4.
    Six listed checkpoints (DeiT III, DINOv2) have LayerScale: their spectra are those of the
    stored matrices, without the learned scale per channel that follows the output
    projection and the second MLP layer. This is stated wherever they are shown.
+
+### 29 December 2026, second entry: published checkpoints with non-finite weights
+
+Made when 74 of the 168 AugReg checkpoints had a finished run. The report had last been built
+on 6 of them, so no contrast on the grid had been computed.
+
+1. What "cannot be read" covers (section 6). Two published ViT-S files hold only NaN values:
+   `S_16-i21k-300ep-lr_0.001-aug_light1-wd_0.03-do_0.1-sd_0.1` and
+   `S_16-i1k-300ep-lr_0.001-aug_medium2-wd_0.03-do_0.0-sd_0.0`. The archives pass their
+   checksums, and the AugReg index gives these two runs a final validation accuracy of 0.000
+   and 0.0006 against a best of 0.368 and 0.745: training diverged and the diverged state is
+   what was published. A file in which any block matrix has a non-finite entry counts as
+   unreadable and its checkpoint is excluded. The rule reads the weights and nothing else;
+   such a file has no spectrum. The index gives a final validation accuracy of 0.000 to one
+   more checkpoint, `B_16-i21k-300ep-lr_0.001-aug_none-wd_0.03-do_0.1-sd_0.1`, which had not
+   been downloaded when this was written. It is excluded only if its file fails the same
+   check.
+2. No replacement. The index does not offer another file for these runs, and none is
+   substituted from another source.
+3. Contrasts and ratio. As in item 1 of the first entry: a contrast uses the recipes that
+   have both of its cells, the ratio those that have all three. The tables give the number.
+4. Variance shares (section 3.3 assumed 56 checkpoints). A sub-design uses the recipes that
+   have both of its cells, so the cell factor stays orthogonal to the recipe. With a recipe
+   missing, augmentation, weight decay and dropout are no longer exactly balanced against
+   each other; their sums of squares are computed from the level means as before, each
+   without adjustment for the other two, and the between-recipe sum of squares, which does
+   not depend on that balance and includes the interactions of the three, is reported
+   beside them. The two conditions of H2 are evaluated as written.
+5. Completeness. A report is complete when every listed checkpoint has a finished run or is
+   excluded under item 1, every contrast and sub-design has the recipes that remain, and
+   families A1 and A2 hold 8 and 48 p-values. This replaces the "28 recipes" and "balanced"
+   conditions of item 4 of the first entry.

@@ -594,6 +594,32 @@ def _log_singular_values(values: dict[str, np.ndarray], config: dict[str, Any]) 
         mlflow.log_artifact(str(cfg))
 
 
+class CheckpointExcludedError(ValueError):
+    """The published file is not a usable model (protocol, section 6): excluded, not retried."""
+
+
+def non_finite_matrices(matrices: dict[str, np.ndarray]) -> list[str]:
+    """Names of the matrices that hold a NaN or an infinite entry."""
+    return [name for name, matrix in matrices.items() if not np.isfinite(matrix).all()]
+
+
+def _excluded_reasons(client: mlflow.tracking.MlflowClient, collection: str) -> dict[str, str]:
+    """``config_hash`` -> reason for the checkpoints a previous run excluded."""
+    experiment = client.get_experiment_by_name(experiment_name(collection))
+    if experiment is None:
+        return {}
+    runs = client.search_runs(
+        [experiment.experiment_id],
+        filter_string="attributes.status = 'FAILED'",
+        max_results=5000,
+    )
+    return {
+        r.data.params["config_hash"]: r.data.tags.get("failure_reason", "")
+        for r in runs
+        if "config_hash" in r.data.params and r.data.tags.get("exclusion")
+    }
+
+
 def process_checkpoint(
     spec: CheckpointSpec, checkpoint_dir: Path, experiment_id: str, keep_files: bool = True
 ) -> dict[str, float]:
@@ -618,6 +644,18 @@ def process_checkpoint(
             path = obtain_file(spec, checkpoint_dir)
             downloaded = time.perf_counter()
             matrices = load_matrices(spec, path)
+            broken = non_finite_matrices(matrices)
+            if broken:
+                # The run that produced the file diverged: there is no spectrum to compute.
+                # The file is kept, with its hash, as the evidence for the exclusion.
+                mlflow.set_tag("exclusion", "non_finite_weights")
+                mlflow.log_params(
+                    {"file_sha256": file_sha256(path), "file_bytes": str(path.stat().st_size)}
+                )
+                raise CheckpointExcludedError(
+                    f"{len(broken)} of {len(matrices)} block matrices in the published file "
+                    "hold non-finite entries"
+                )
         except Exception as err:
             # Kept on the failed run so the report can list the exclusion with its reason.
             mlflow.set_tag("failure_reason", f"{type(err).__name__}: {err}"[:500])
@@ -695,8 +733,10 @@ def run_collection(
     """Process the checkpoints of one collection that do not have a finished run yet."""
     client = mlflow.tracking.MlflowClient()
     done = _finished_hashes(client, collection)
-    todo = [s for s in specs if config_hash(s.run_config()) not in done]
-    skipped = len(specs) - len(todo)
+    known = _excluded_reasons(client, collection)
+    excluded = [(s.id, known[h]) for s in specs if (h := config_hash(s.run_config())) in known]
+    todo = [s for s in specs if config_hash(s.run_config()) not in done | set(known)]
+    skipped = len(specs) - len(todo) - len(excluded)
     if limit is not None:
         todo = todo[:limit]
     experiment_id = _experiment_id(collection)
@@ -706,6 +746,10 @@ def run_collection(
     for i, spec in enumerate(todo, start=1):
         try:
             timing = process_checkpoint(spec, checkpoint_dir, experiment_id, keep_files=keep_files)
+        except CheckpointExcludedError as err:
+            logger.warning(f"[{i}/{len(todo)}] {spec.id}: excluded, {err}")
+            excluded.append((spec.id, f"{type(err).__name__}: {err}"))
+            continue
         except Exception as err:  # one unreadable checkpoint must not stop the sweep
             # The failed run stays in MLflow with status FAILED; it is retried next time.
             logger.error(f"[{i}/{len(todo)}] {spec.id}: {type(err).__name__}: {err}")
@@ -716,7 +760,13 @@ def run_collection(
             f"[{i}/{len(todo)}] {spec.id}: download {timing['download_time_s']:.0f}s, "
             f"SVD {timing['svd_time_s']:.1f}s"
         )
-    return {"ran": len(timings), "skipped": skipped, "failures": failures, "timings": timings}
+    return {
+        "ran": len(timings),
+        "skipped": skipped,
+        "failures": failures,
+        "excluded": excluded,
+        "timings": timings,
+    }
 
 
 # =============================================================================
@@ -797,11 +847,20 @@ def run_command(
     elapsed = time.perf_counter() - started
     typer.echo(
         f"{collection}: ran {result['ran']}, skipped {result['skipped']} finished, "
-        f"{len(result['failures'])} failed, {elapsed / 60:.1f} min"
+        f"{len(result['failures'])} failed, {len(result['excluded'])} excluded, "
+        f"{elapsed / 60:.1f} min"
     )
     for checkpoint_id, reason in result["failures"]:
         typer.echo(f"  FAILED {checkpoint_id}: {reason}")
-    remaining = len(specs) - result["skipped"] - result["ran"] - len(result["failures"])
+    for checkpoint_id, reason in result["excluded"]:
+        typer.echo(f"  EXCLUDED {checkpoint_id}: {reason}")
+    remaining = (
+        len(specs)
+        - result["skipped"]
+        - result["ran"]
+        - len(result["failures"])
+        - len(result["excluded"])
+    )
     if result["timings"] and remaining > 0:
         per = float(np.mean([t["wall_time_s"] for t in result["timings"]]))
         typer.echo(
