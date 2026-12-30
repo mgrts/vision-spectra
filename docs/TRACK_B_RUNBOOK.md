@@ -2,8 +2,8 @@
 
 How to run the controlled-training part of the large-ViT study on a rented GPU and bring
 the results back. The design, the statistics and the rules are in
-`docs/PROTOCOL_LARGE_VIT.md`, section 8; this file only lists the steps. Nothing here is
-started before the protocol section is frozen by its commit.
+`docs/PROTOCOL_LARGE_VIT.md`, section 8, frozen on 30 December 2026; this file only lists
+the steps. The machine runs the code of the branch as it is, at the freeze commit or later.
 
 ## Machine
 
@@ -36,7 +36,9 @@ poetry run vision-spectra largevit prepare-data
 # 2. Throughput and the projected time of the whole set (about 10 minutes, validation only).
 poetry run vision-spectra largevit time --steps 300
 
-# 3. Pilot: six runs of 2,000 steps with seed 7 (validation only; protocol, section 8.8).
+# 3. Pilot on this machine: six runs of 2,000 steps with seed 7 (validation only). The pilot
+#    of the protocol was run on the laptop; this repeats it on the GPU (section 8.8). If a
+#    recipe fails here, stop: the main set is not started.
 poetry run vision-spectra largevit run --set largevit-pilot
 
 # 4. Main set: 74 runs in the order of the protocol. Safe to stop and to start again.
@@ -46,8 +48,8 @@ nohup poetry run vision-spectra largevit run --set largevit > runs/largevit.log 
 poetry run vision-spectra largevit truncate
 ```
 
-Mixed precision, if it is chosen, is set in `LARGEVIT_PRECISION` before the freeze, not on
-the command line, so that the precision is part of the frozen design.
+The frozen design is single precision. `LARGEVIT_PRECISION` stays `"fp32"`; the precision
+is part of the hash of every run and is not a command-line option of `run`.
 
 ## Stopping and continuing
 

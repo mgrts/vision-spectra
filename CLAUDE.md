@@ -83,8 +83,8 @@ driven through the `vision-spectra` Typer CLI (`vision_spectra/cli.py`).
   mgrts/skewed-sequences); `analysis/checkpoint_report.py` rebuilds every Track A table and
   figure. The analysis is frozen in `docs/PROTOCOL_LARGE_VIT.md`; the plan and the stage
   rules are in `docs/STAGE0_PLAN_LARGE_VIT.md`.
-- **Large-ViT study, Track B (controlled training at 224 px; prepared Dec 2026, no main run
-  yet).** The cells are `ScenarioConfig` entries of the sets `largevit` (14 cells, 74 runs:
+- **Large-ViT study, Track B (controlled training at 224 px; design frozen 30 Dec 2026, no
+  main run yet).** The cells are `ScenarioConfig` entries of the sets `largevit` (14 cells, 74 runs:
   `s16_{path,oct}_{s,quarter,4s,lrhalf,lrdouble,sgd}`, `b16_{path,oct}_s`) and
   `largevit-pilot`, built by `build_largevit_configs` / `build_largevit_pilot_configs` in
   `run_spectral_analysis.py`. They are STEP-based (`ScenarioConfig.total_steps`,
@@ -271,8 +271,10 @@ No Makefile. Tooling is invoked directly:
     B-H1 (4 p-values), B-LR (8), B-OPT (4) and B-H3 (7) are section 8 of the protocol;
     `report` prints PARTIAL with its reasons until all 74 runs are finished or excluded.
     With five seeds the exact sign-flip p-value cannot be below 0.0625, so B-LR and B-OPT
-    are read from their intervals. (g) Mixed precision exists for CUDA only and is chosen
-    in `LARGEVIT_PRECISION` before the freeze, never per run.
+    are read from their intervals. (g) Section 8 is frozen (30 Dec 2026: single
+    precision, margins 0.25 / 0.03 / 1 percentage point, five seeds for B3 and B4); any
+    change to a cell, a margin, a family or `LARGEVIT_PRECISION` is a dated entry under
+    "Deviations" first. The `amp` path exists for CUDA only and is not used by the design.
 
 ## Dev workflow
 

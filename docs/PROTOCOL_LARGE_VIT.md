@@ -2,8 +2,10 @@
 
 This file fixes the analysis before results exist. The Track A part is frozen by the commit
 that adds this file, which precedes the first spectrum computed on a public checkpoint.
-The Track B part (section 8) is frozen in Stage 2, before the main runs. Later changes
-are logged in the dated "Deviations" section at the end and never made silently.
+The Track B part (section 8) is frozen by the commit of 30 December 2026 that records the
+author's decisions on its three open items; that commit precedes the pilot and every run of
+the set `largevit`. Later changes are logged in the dated "Deviations" section at the end
+and never made silently.
 
 Design and sources: `docs/STAGE0_PLAN_LARGE_VIT.md`.
 
@@ -145,10 +147,13 @@ is shown and what it cannot separate is stated.
 
 ## 8. Track B: controlled training
 
-Proposed on 30 December 2026, before any training run at 224 pixels. The three items marked
-"open" below are decided by the author at the end of Stage 2; the commit that records those
-decisions freezes this section, and it precedes the first run of the set `largevit`. Pilot
-and timing runs (section 8.8) come before that commit. Their numbers are not results.
+Proposed on 30 December 2026, before any training run at 224 pixels, with three items left
+open for the author: the precision, the margins and the number of seeds of B3 and B4. The
+author decided them on the same day (single precision; the margins as proposed; five seeds),
+and the commit that records the decisions freezes this section. Before that commit only
+timing and smoke runs of at most 200 steps were made, on training and validation data. The
+pilot (section 8.8) and every run of the set `largevit` come after it. The numbers of the
+timing runs and of the pilot are not results.
 
 ### 8.1 Design
 
@@ -187,9 +192,9 @@ with one seed uses 42. The cells are the entries of
   weight decay and learning rate 0.05, with the same schedule and clipping. These are the
   values of the published article, where the warm-up was 5 of 50 epochs and the cosine ended
   at a learning rate of 1e-6 instead of zero.
-- **Precision (open, decision 1).** The code default is single precision. If mixed precision
-  is chosen, both B1 cells are also run once in single precision with seed 42 and the
-  difference of every descriptor between the two is reported.
+- **Precision.** Single precision in every run, as in the published article (decided on
+  30 December 2026). Mixed precision is not used, so no control pair in single precision is
+  needed.
 
 ### 8.2 Pairing
 
@@ -247,7 +252,8 @@ and the exact two-sided sign-flip p-value.
 **H1** is supported for a descriptor if the upper end of the 95 % interval of `R` is below 1.
 The data effect is called small if it is below 0.25. Separately, the two data sets are
 called equivalent in relative stable rank if the 90 % interval of `C_data(S)` for P2 lies
-within plus or minus 0.03 (open, decision 2: the margins 0.25 and 0.03).
+within plus or minus 0.03. The margins 0.25 and 0.03 were fixed on 30 December 2026, before
+any run of the main set.
 
 Families, Holm-corrected each:
 
@@ -264,9 +270,10 @@ matrix family, and every secondary descriptor.
 
 With five seeds the exact sign-flip test cannot return a p-value below 2/32 = 0.0625. No
 contrast of B-LR or B-OPT can therefore be significant at 0.05, before or after correction;
-these two families are read from their intervals, and this is stated wherever they are shown
-(open, decision 3: five or eight seeds for B3 and B4). With eight seeds the smallest p-value
-is 2/256, and 0.031 after correction in a family of four.
+these two families are read from their intervals, and this is stated wherever they are
+shown. B3 and B4 keep five seeds (decided on 30 December 2026): eight would add 18 runs, and
+B-LR, with eight p-values, could still not reach 0.05 after correction. With eight seeds the
+smallest p-value is 2/256, and 0.031 after correction in a family of four.
 
 ### 8.6 Probe B5: directions needed for the accuracy
 
@@ -278,9 +285,9 @@ approximation of rank `r`, for `r` in 1, 2, 4, 8, 16, 32, 48, 64, 96, 128, 192, 
 advance (seed 20270101) and the same for every model of a data set.
 
 The **required rank** is the smallest `r` of the grid from which the accuracy is never more
-than 1 percentage point below the accuracy of the unchanged model on the same images (open,
-part of decision 2: the tolerance). The rule is one-sided: an accuracy above that of the
-unchanged model counts as reached. The contrast is `log2 r(path) - log2 r(oct)` at S. The grid is
+than 1 percentage point below the accuracy of the unchanged model on the same images (the
+tolerance was fixed on 30 December 2026 with the other margins). The rule is one-sided: an
+accuracy above that of the unchanged model counts as reached. The contrast is `log2 r(path) - log2 r(oct)` at S. The grid is
 coarse, so the contrast can be zero in every seed; the exact sign-flip p-value is then 1.
 
 **H3** concerns this contrast where the spectra match. It is reported next to `C_data(S)`:
@@ -310,6 +317,11 @@ seed. There is no test, and tail indices are not compared across the two archite
   validation accuracy after 2,000 steps exceed, on both data sets, the share of the largest
   class in the validation split (the accuracy of a constant prediction; the classes of
   OCTMNIST are not balanced).
+- The pilot is run after the freeze and before a GPU is rented, on the author's laptop
+  (Apple MPS, single precision). The main set runs on another kind of device, which this
+  pilot does not test. The same six runs are therefore repeated on the rented machine before
+  the main set. If a recipe that passed on the laptop fails there, the main set is not
+  started and the outcome is an entry under Deviations.
 - If a recipe fails the pilot, the learning rate of its optimiser is chosen among three
   values (AdamW: 5e-5, 1e-4, 2e-4; SGD: 0.025, 0.05, 0.1) by the mean validation accuracy
   over the two data sets after 2,000 steps. The other optimiser then gets the same search
@@ -406,3 +418,13 @@ on 6 of them, so no contrast on the grid had been computed.
    excluded under item 1, every contrast and sub-design has the recipes that remain, and
    families A1 and A2 hold 8 and 48 p-values. This replaces the "28 recipes" and "balanced"
    conditions of item 4 of the first entry.
+
+### 30 December 2026: the third AugReg checkpoint with non-finite weights
+
+Recorded with the freeze of section 8; it changes no rule. The file
+`B_16-i21k-300ep-lr_0.001-aug_none-wd_0.03-do_0.1-sd_0.1`, left open in item 1 of the second
+entry of 29 December, was downloaded and failed the same check: all 72 block matrices hold
+non-finite entries. It is excluded under that item, which makes three excluded checkpoints of
+168 (two ViT-S, one ViT-B). The author accepted the three exclusions on 30 December 2026.
+The downloaded AugReg files were then deleted from the laptop; their spectra are in the
+store, and a file can be obtained again from the public bucket with the size and MD5 check.

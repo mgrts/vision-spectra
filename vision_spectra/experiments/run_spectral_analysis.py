@@ -707,7 +707,7 @@ LARGEVIT_ARCHS = {
     "s16": ("vit_small_patch16_224", 384, 12),
     "b16": ("vit_base_patch16_224", 768, 12),
 }
-LARGEVIT_PRECISION = "fp32"  # decision of the Stage 2 STOP; "amp" adds a full-precision pair
+LARGEVIT_PRECISION = "fp32"  # frozen 30 Dec 2026 (protocol, section 8.1); "amp" is not used
 LARGEVIT_WARMUP_FRACTION = 0.10
 LARGEVIT_PILOT_SEED = 7  # not a replicate seed
 LARGEVIT_PILOT_STEPS = 2_000
